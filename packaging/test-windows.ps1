@@ -5,10 +5,8 @@ $agent = Join-Path $env:LOCALAPPDATA 'cfbrouter/cfbrouter-agent.exe'
 if (Test-Path $agent) { throw 'cfbrouter is already installed' }
 
 function Invoke-Setup([string]$Action) {
-    $log = Join-Path $env:RUNNER_TEMP "cfbrouter-$Action.log"
-    $process = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "/$Action /quiet /norestart /log `"$log`""
+    $process = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "/$Action /quiet"
     if ($process.ExitCode -ne 0) {
-        Get-Content $log -Tail 30
         throw "$Action failed with exit code $($process.ExitCode)"
     }
 }

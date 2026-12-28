@@ -1,66 +1,42 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package
-    Name="cfbrouter"
-    Manufacturer="cofob"
-    Version="$(var.Version)"
-    UpgradeCode="9C46F8C0-1D1D-4D64-87E6-206F8A8B5D9A"
-    Scope="perUser">
-    <SummaryInformation Description="cfbrouter desktop and agent" Manufacturer="cofob" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of cfbrouter is already installed." />
-    <MediaTemplate EmbedCab="yes" />
-
-    <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="cfbrouter" />
-    </StandardDirectory>
-
-    <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ApplicationProgramsFolder" Name="cfbrouter" />
-    </StandardDirectory>
-
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="cfbrouter" Language="1033" Version="$(var.Version)"
+           Manufacturer="cofob" UpgradeCode="9C46F8C0-1D1D-4D64-87E6-206F8A8B5D9A">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
+    <Media Id="1" Cabinet="cfbrouter.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of cfbrouter is installed."/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="cfbrouter">
+          <Component Id="AgentExecutable" Guid="BC0A5C9D-9863-4A96-8A01-2483664A9410">
+            <File Id="AgentExe" Source="cfbrouter-agent.exe"/>
+            <RegistryValue Root="HKCU" Key="Software\cofob\cfbrouter\Components"
+                           Name="AgentExecutable" Type="integer" Value="1" KeyPath="yes"/>
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall"/>
+          </Component>
+          <Component Id="DesktopExecutable" Guid="1FAAED71-5BB2-441D-B5F8-7BE7E138F6EA">
+            <File Id="DesktopExe" Source="cfbrouter-desktop.exe"/>
+            <RegistryValue Root="HKCU" Key="Software\cofob\cfbrouter\Components"
+                           Name="DesktopExecutable" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="cfbrouter">
+          <Component Id="StartMenuShortcut" Guid="17F78B64-4D31-47FC-BB92-675DD6BE6F6D">
+            <Shortcut Id="DesktopShortcut" Name="cfbrouter"
+                      Target="[INSTALLFOLDER]cfbrouter-desktop.exe" WorkingDirectory="INSTALLFOLDER"/>
+            <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\cofob\cfbrouter" Name="StartMenuShortcut"
+                           Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
     <Feature Id="MainFeature" Title="cfbrouter" Level="1">
-      <ComponentRef Id="AgentExecutable" />
-      <ComponentRef Id="DesktopExecutable" />
-      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="AgentExecutable"/>
+      <ComponentRef Id="DesktopExecutable"/>
+      <ComponentRef Id="StartMenuShortcut"/>
     </Feature>
-
-    <Component Id="AgentExecutable" Guid="BC0A5C9D-9863-4A96-8A01-2483664A9410" Directory="INSTALLFOLDER">
-      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
-      <File Id="AgentExe" Source="$(var.AgentExe)" />
-      <RegistryValue
-        Root="HKCU"
-        Key="Software\cofob\cfbrouter\Components"
-        Name="AgentExecutable"
-        Type="integer"
-        Value="1"
-        KeyPath="yes" />
-    </Component>
-
-    <Component Id="DesktopExecutable" Guid="1FAAED71-5BB2-441D-B5F8-7BE7E138F6EA" Directory="INSTALLFOLDER">
-      <File Id="DesktopExe" Source="$(var.DesktopExe)" />
-      <RegistryValue
-        Root="HKCU"
-        Key="Software\cofob\cfbrouter\Components"
-        Name="DesktopExecutable"
-        Type="integer"
-        Value="1"
-        KeyPath="yes" />
-    </Component>
-
-    <Component Id="StartMenuShortcut" Guid="17F78B64-4D31-47FC-BB92-675DD6BE6F6D" Directory="ApplicationProgramsFolder">
-      <Shortcut
-        Id="DesktopShortcut"
-        Name="cfbrouter"
-        Target="[INSTALLFOLDER]cfbrouter-desktop.exe"
-        WorkingDirectory="INSTALLFOLDER" />
-      <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
-      <RegistryValue
-        Root="HKCU"
-        Key="Software\cofob\cfbrouter"
-        Name="StartMenuShortcut"
-        Type="integer"
-        Value="1"
-        KeyPath="yes" />
-    </Component>
-  </Package>
+  </Product>
 </Wix>

@@ -50,28 +50,50 @@ jobs:
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - run: cargo test --release --locked --workspace
       - run: cargo build --release --locked --workspace
-      - name: End-to-end with SQLite and built-in login
+      - name: Test SQLite and external services in parallel
         env:
           CFBROUTER_BIN_DIR: target/release
-          CFBROUTER_TEST_LOCAL: '1'
-        run: |
-          uv run --python 3.13 --project python/cfbrouter --locked --all-extras \
-            --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
-      - name: End-to-end with Nginx, RabbitMQ, Redis and Temporal
         run: |
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx
-          export CFBROUTER_BIN_DIR=target/release
-          export CFBROUTER_TEST_NGINX=/usr/sbin/nginx
-          export CFBROUTER_TEST_ADAPTERS=1
           uv run --python 3.13 --project python/cfbrouter --locked --all-extras \
-            --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
-
+            --with 'pyjwt[crypto]>=2.10,<3' bash tests/run-ci.sh
       - uses: actions/upload-artifact@v7
         with:
           name: server
           path: |
             target/release/cfbrouter
             target/release/cfbrouter-agent
+          if-no-files-found: error
+          retention-days: 7
+
+  musl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/admin/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: musl
+          cache-on-failure: true
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: npm ci --ignore-scripts --no-audit && npm run build
+        working-directory: web/admin
+      - name: Build and verify static executables
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          packaging/build-musl.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: musl
+          path: dist/*-musl.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -128,6 +150,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
+      - if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "CFBROUTER_VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
       - id: compiler
         shell: bash
         run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
@@ -135,7 +160,7 @@ jobs:
         id: desktop
         with:
           path: desktop/target/release/cfbrouter-desktop*
-          key: gpui-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+          key: gpui-v1-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Linux' && steps.desktop.outputs.cache-hit != 'true'
         uses: ./.github/actions/desktop-deps
       - if: runner.os == 'Windows' || steps.desktop.outputs.cache-hit != 'true'
@@ -161,22 +186,49 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo build --release --locked -p cfbrouter-agent
       - if: runner.os == 'Windows'
-        uses: actions/cache@v5
-        with:
-          path: ~/.nuget/packages
-          key: wix-${{ runner.os }}-${{ hashFiles('packaging/build-windows.ps1') }}
-      - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $env:VERSION = (Get-Content web/admin/package.json | ConvertFrom-Json).version
-          ./packaging/build-windows.ps1
-          ./packaging/test-windows.ps1
-          if ($env:GITHUB_REF -like 'refs/tags/*-rc.*') {
-            Get-ChildItem dist | Rename-Item -NewName { $_.Name.Replace($env:VERSION, $env:GITHUB_REF_NAME.Substring(1)) }
-          }
+          New-Item -ItemType Directory windows-bin
+          Copy-Item target/release/cfbrouter-agent.exe, desktop/target/release/cfbrouter-desktop.exe windows-bin
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.platform }}
-          path: ${{ runner.os == 'Linux' && 'desktop/target/release/cfbrouter-desktop' || 'dist/*' }}
+          name: ${{ runner.os == 'Linux' && 'linux' || 'windows-bin' }}
+          path: ${{ runner.os == 'Linux' && 'desktop/target/release/cfbrouter-desktop' || 'windows-bin/*' }}
           if-no-files-found: error
           retention-days: 7
+
+  windows-package:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-bin
+          path: windows-bin
+      - name: Build per-user MSI and NSIS setup
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wixl msitools nsis
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          packaging/build-windows.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-install:
+    needs: windows-package
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+      - run: ./packaging/test-windows.ps1
+        shell: pwsh

@@ -40,6 +40,10 @@ jobs:
         with:
           name: linux
           path: desktop/target/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: musl
+          path: dist
       - name: Package tested Linux binaries
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -51,9 +55,14 @@ jobs:
           packaging/build-deb.sh --with-backend --with-desktop
           packaging/build-rpm.sh --with-backend --with-desktop
           packaging/test-linux-packages.sh
+          # GitHub normalizes tildes in asset names. Keep the package version intact.
+          for f in dist/*~rc.*; do
+            if [[ -e "$f" ]]; then mv "$f" "${f//\~rc./-rc.}"; fi
+          done
           debs=(dist/*.deb)
           rpms=(dist/*.rpm)
-          [[ ${#debs[@]} == 3 && ${#rpms[@]} == 3 ]]
+          static=(dist/*-musl.tar.gz)
+          [[ ${#debs[@]} == 3 && ${#rpms[@]} == 3 && ${#static[@]} == 2 ]]
       - uses: actions/upload-artifact@v7
         with:
           name: packages
@@ -157,6 +166,8 @@ jobs:
       && (needs.version.outputs.rc == 'true' || needs.sdk.result == 'success')
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -164,20 +175,35 @@ jobs:
           pattern: '{packages,windows,sdk}'
           merge-multiple: true
           path: dist
-      - working-directory: dist
+      - name: Validate release asset set
+        working-directory: dist
+        run: |
+          ls -- ./*.msi ./*.exe ./*.deb ./*.rpm ./*.whl ./*.tar.gz
+          files=(./*)
+          [[ ${#files[@]} == 12 ]]
+          sha256sum ./* > SHA256SUMS
+      - name: Attest release asset provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Include a detached bundle for the Windows updater
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/cfbrouter.sigstore.json
+      - name: Publish release and verify the downloads
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RC: ${{ needs.version.outputs.rc }}
         run: |
-          ls -- ./*.msi ./*.exe ./*.deb ./*.rpm ./*.whl ./*.tar.gz
-          sha256sum ./* > SHA256SUMS
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release download "$GITHUB_REF_NAME" -D ../verify
-            (cd ../verify && sha256sum -c SHA256SUMS)
-            diff SHA256SUMS ../verify/SHA256SUMS
-          else
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             flags=()
             if [[ "$RC" == true ]]; then flags+=(--prerelease); fi
             gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" ./*
           fi
+          gh release download "$GITHUB_REF_NAME" -D ../verify
+          diff SHA256SUMS ../verify/SHA256SUMS
+          gh attestation verify ../verify/*.msi --bundle ../verify/cfbrouter.sigstore.json --repo "$GITHUB_REPOSITORY" --source-ref "$GITHUB_REF" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          (cd ../verify && sha256sum -c SHA256SUMS)
