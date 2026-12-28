@@ -1,4 +1,5 @@
 mod config;
+mod discover;
 mod engine;
 mod host;
 mod provider;
@@ -60,6 +61,11 @@ enum Commands {
     Resume,
     StopNow,
     Logout,
+    /// List local Ollama and LM Studio engines without starting them.
+    Discover {
+        #[arg(long, required = true)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -95,10 +101,15 @@ async fn main() {
 
 async fn try_main() -> Result<()> {
     let cli = Cli::parse();
-    if let Commands::Settings { save, check, .. } = cli.command {
-        return settings(cli.config, check, save);
+    match cli.command {
+        Commands::Settings { save, check, .. } => settings(cli.config, check, save),
+        Commands::Discover { .. } => {
+            let discovery = discover::discover().await?;
+            println!("{}", serde_json::to_string(&discovery)?);
+            Ok(())
+        }
+        _ => run(cli).await,
     }
-    run(cli).await
 }
 
 fn settings(path: Option<PathBuf>, check: bool, save: bool) -> Result<()> {
@@ -180,7 +191,9 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Commands::Settings { .. } => unreachable!("handled before loading daemon config"),
+        Commands::Settings { .. } | Commands::Discover { .. } => {
+            unreachable!("handled before loading daemon config")
+        }
         Commands::Pause => {
             let mut control = paths.load_control().unwrap_or_default();
             control.paused = true;
@@ -391,5 +404,7 @@ mod tests {
             assert!(Cli::try_parse_from(["cfbrouter-agent", command]).is_ok());
         }
         assert!(Cli::try_parse_from(["cfbrouter-agent", "status", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["cfbrouter-agent", "discover", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["cfbrouter-agent", "discover"]).is_err());
     }
 }

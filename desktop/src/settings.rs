@@ -269,6 +269,11 @@ impl Settings {
             }
             return form;
         }
+        form = form.child(
+            Button::new("discover", "Find local models")
+                .variant(ButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| this.find_models(cx))),
+        );
         let add = Button::new("profile-add", "Add profile")
             .variant(ButtonVariant::Secondary)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -384,6 +389,62 @@ impl Settings {
                             })),
                     ),
             )
+    }
+
+    pub(super) fn policy(&self, cx: &App) -> Div {
+        let mut form = div().flex().flex_col().gap_2();
+        for field in &self.fields {
+            if matches!(
+                field.spec.key,
+                "idle_policy"
+                    | "user_idle_minutes"
+                    | "cpu_limit_percent"
+                    | "gpu_limit_percent"
+                    | "min_system_memory_mb"
+            ) {
+                form = form.child(field.render(cx));
+            }
+        }
+        form
+    }
+
+    pub(super) fn import(
+        &mut self,
+        profiles: Vec<Value>,
+        manual: bool,
+        window: &mut Window,
+        cx: &mut Context<super::Dashboard>,
+    ) {
+        self.tab = "profiles".into();
+        for profile in profiles {
+            self.selected = self.profiles.len();
+            self.profiles
+                .push(ProfileForm::from_json(&profile, window, cx));
+        }
+        if manual {
+            self.add_profile(window, cx);
+        }
+    }
+
+    pub(super) fn server(
+        &self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<super::Dashboard>,
+    ) {
+        if let Some(field) = self
+            .fields
+            .iter()
+            .find(|input| input.spec.key == "server_url")
+        {
+            field
+                .state
+                .update(cx, |state, cx| state.set_value(url.to_owned(), window, cx));
+        }
+    }
+
+    pub(super) fn current_profiles(&self, cx: &App) -> Vec<Value> {
+        self.profiles.iter().map(|p| p.identity(cx)).collect()
     }
 
     fn add_profile(&mut self, window: &mut Window, cx: &mut Context<super::Dashboard>) {

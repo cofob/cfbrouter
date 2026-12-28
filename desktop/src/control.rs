@@ -17,6 +17,7 @@ pub enum Update {
     Message(String),
     Code(String, String),
     Login(bool),
+    FirstRun(Value, bool),
     Config(Value),
     Saved,
     Quit,
@@ -62,10 +63,18 @@ fn worker(rx: &Receiver<Action>, tx: &Sender<Update>) -> std::io::Result<()> {
     let auto = auto.build().ok();
     let mut child = None;
     let mut login = None;
-    if status().bound() {
+    let bound = status().bound();
+    if bound {
         start_daemon(&mut child)?;
     }
-    send_config(tx);
+    let initial = match load_config() {
+        Ok(config) if config["profiles"].as_array().is_some_and(Vec::is_empty) => {
+            Update::FirstRun(config, bound)
+        }
+        Ok(config) => Update::Config(config),
+        Err(error) => Update::Message(error),
+    };
+    let _ = tx.send(initial);
     loop {
         poll_login(&mut login, &mut child, tx);
         let state = status();
@@ -265,6 +274,15 @@ fn send_config(tx: &Sender<Update>) {
             let _ = tx.send(Update::Message(error));
         }
     }
+}
+
+pub(super) fn discover() -> Result<super::wizard::Catalog, String> {
+    let output = invoke(&["discover", "--json"], None)?;
+    if !output.status.success() {
+        return Err(command_error(&output, "Could not discover local models"));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Could not read the agent's model list.".to_owned())
 }
 
 fn load_config() -> Result<Value, String> {

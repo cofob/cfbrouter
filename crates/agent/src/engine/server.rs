@@ -131,7 +131,7 @@ fn is_standard_loopback_endpoint(profile: &ProfileConfig) -> bool {
         && url.fragment().is_none()
 }
 
-fn provider_program(provider: ProviderKind) -> Option<PathBuf> {
+pub(crate) fn provider_program(provider: ProviderKind) -> Option<PathBuf> {
     let executable = match provider {
         ProviderKind::Ollama => {
             if cfg!(windows) {

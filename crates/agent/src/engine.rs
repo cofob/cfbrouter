@@ -3,6 +3,8 @@ use std::io;
 use std::{process::Stdio, time::Instant};
 mod server;
 
+pub(crate) use server::provider_program;
+
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;

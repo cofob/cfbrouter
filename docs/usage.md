@@ -5,12 +5,24 @@ To run from source, follow the [build instructions](development.md).
 ## Connect a PC
 
 1. Download the matching [release](https://github.com/cofob/cfbrouter/releases). On Windows, use the EXE or MSI. On Linux, install the agent and desktop packages together. On macOS 14 or later, choose the `arm64` ZIP for Apple Silicon or `x86_64` for Intel and move `cfbrouter.app` to Applications. The Mac app includes the command-line agent. The bundle is ad hoc signed and has no Apple notarization. For a machine without a desktop, see [Headless agent](deployment.md#headless-agent).
-2. Open **Settings → General**. Enter the cfbrouter server URL. Keep the **User** idle policy on a workstation. Set limits under **Resources**.
-3. Go to **Models → Add profile**. Choose a provider below. Enter a unique profile ID and the model name your client will request. Set the resource group to `gpu-0` for the first GPU. Profiles sharing a GPU should use the same group. Create a separate profile for embeddings.
-4. Choose **Save settings**, then **Connect**. Open the link in your browser or scan the QR code on another device. Compare the device codes and approve the connection. For unattended enrollment, select a single-use invitation file instead.
+2. Open cfbrouter. The setup wizard appears when you have no model profiles. Enter the server URL and choose **Connect**. Open the link in your browser or scan the QR code, compare the codes and approve the connection. For unattended enrollment, enter the path to a single-use invitation file. You can also **Choose models first** and connect later.
+3. Select the local models you want to share. Check the **Chat** or **Embeddings** choice for each model. Turn off **Require GPU** for CPU-only workloads. Your clients should use the exact model names shown here, including tags.
+4. Keep **User** on a workstation. Check the idle time and load limits. Choose **Finish setup** to save the profiles.
 5. On Windows, left-click the tray icon for the compact status panel and right-click for the menu. On macOS, use the cfbrouter icon in the menu bar. Enable **Start cfbrouter at sign-in** if you want automatic startup.
 
 See the [desktop and dashboard screenshots](screenshots.md).
+
+### Find local models
+
+The wizard checks Ollama on this PC and, on macOS, LM Studio. If Ollama is stopped, the wizard also looks for local manifests under `OLLAMA_MODELS` or `~/.ollama/models`. It does not start engines, download models or run inference. It lists up to 128 models per engine. The suggested operation may be inferred from a model name when metadata is unavailable. Use **Search again** after installing a model or starting an engine. The same list is available without the desktop app.
+
+```sh
+cfbrouter-agent discover --json
+```
+
+With existing profiles, open **Settings → Models → Find local models**. Choose **Add selected**, review the profiles and choose **Save settings**. Check **Require GPU** separately for any CPU-only models.
+
+Use **Add manually** for custom servers, nonstandard ports or a local API token. Give each profile a unique ID and use the exact model name your clients will request. Profiles sharing a GPU should use the same resource group, such as `gpu-0`. Use a separate profile for embeddings.
 
 ### Ollama
 

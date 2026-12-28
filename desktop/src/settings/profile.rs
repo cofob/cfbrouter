@@ -60,6 +60,14 @@ impl ProfileForm {
         }
     }
 
+    pub(super) fn identity(&self, cx: &App) -> Value {
+        let mut value = json!({});
+        for key in ["id", "model", "operation", "base_url", "provider"] {
+            value[key] = field_value(&self.fields, key, cx).into();
+        }
+        value
+    }
+
     pub(super) fn name(&self, cx: &App) -> String {
         field_value(&self.fields, "id", cx)
     }

@@ -11,6 +11,7 @@ mod update_panel;
 mod updates;
 #[cfg(windows)]
 mod windows_flyout;
+mod wizard;
 
 use cofob_design_system::{ButtonVariant, Checkbox, TextField, TextFieldState};
 use control::Update;
@@ -61,6 +62,7 @@ struct Dashboard {
     autostart: bool,
     commands: Sender<Action>,
     settings: Option<Settings>,
+    wizard: Option<wizard::Wizard>,
     settings_action: Option<SettingsAction>,
     #[cfg(windows)]
     updater: update_panel::Panel,
@@ -132,6 +134,7 @@ impl Dashboard {
             autostart: false,
             commands,
             settings: None,
+            wizard: None,
             settings_action: None,
             #[cfg(windows)]
             updater: update_panel::Panel::new(),
@@ -170,7 +173,9 @@ impl Dashboard {
     }
 
     fn dimensions(&self) -> (u16, u16) {
-        if self.settings.is_some() {
+        if let Some(wizard) = &self.wizard {
+            wizard.size(self.pending)
+        } else if self.settings.is_some() {
             (520, 670)
         } else if self.pending {
             (410, 580)
@@ -201,12 +206,21 @@ impl Dashboard {
                     self.invitation
                         .update(cx, |field, cx| field.set_value("", window, cx));
                     self.message = "This PC is connected.".into();
+                    if let (Some(wizard), Some(settings)) = (&mut self.wizard, &self.settings) {
+                        wizard.connected(settings, window, cx);
+                        self.message.clear();
+                    }
                 } else if self.message == "Connecting…" {
                     self.message =
                         "Could not connect. Check the URL and enrollment details.".into();
                 }
             }
             Update::Code(..) | Update::Login(_) => (),
+            Update::FirstRun(value, bound) => {
+                if self.settings_action.is_none() && !self.pending {
+                    self.start_wizard(&value, bound, window, cx);
+                }
+            }
             Update::Config(value) => {
                 if self.settings_action == Some(SettingsAction::Loading) {
                     self.settings = Some(Settings::from_json(&value, window, cx));
@@ -219,9 +233,15 @@ impl Dashboard {
                 }
             }
             Update::Saved => {
+                let needs_login = self.wizard.take().is_some() && !self.status.bound();
                 self.settings_action = None;
                 self.settings = None;
-                self.message = "Settings saved.".into();
+                self.message = if needs_login {
+                    "Models saved. Connect to start accepting work."
+                } else {
+                    "Settings saved."
+                }
+                .into();
             }
             Update::Quit => cx.quit(),
         }
@@ -354,6 +374,9 @@ impl Dashboard {
                     if url.is_empty() {
                         this.message = "Enter the server URL.".into();
                     } else {
+                        if let Some(wizard) = &mut this.wizard {
+                            wizard.server.clone_from(&url);
+                        }
                         this.pending = true;
                         this.message = "Connecting…".into();
                         let _ = this
@@ -414,6 +437,9 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.motion.resize(self.dimensions(), window, cx);
+        if let (Some(wizard), Some(settings)) = (&self.wizard, &self.settings) {
+            return self.motion.render(wizard.render(self, settings, cx));
+        }
         let mut panel = div().size_full().flex().flex_col().gap_3().p_4();
         let mut body = div().flex().flex_col().gap_3();
         if let Some(settings) = &self.settings {

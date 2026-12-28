@@ -9,6 +9,14 @@ The main panel shows when the PC is ready and which models are loaded. Pause let
 ![Agent ready with a loaded chat model](agent.png)
 ![Paused agent with no models loaded](paused.png)
 
+### First run
+
+With no profiles, the desktop app looks for local models while you connect. These screenshots use a test Ollama server.
+
+![Connect to the server or choose local models first](wizard.png)
+![Choose chat and embedding models with individual GPU requirements](discovery.png)
+![Review idle and load limits before saving](idle-policy.png)
+
 ### Connect a PC
 
 ![Server URL and browser or invitation sign-in](desktop.png)
