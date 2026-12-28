@@ -41,7 +41,7 @@ $msiPath = Join-Path $distDirectory "cfbrouter-$version-x64.msi"
 $setupPath = Join-Path $distDirectory "cfbrouter-$version-setup-x64.exe"
 $msiSource = Join-Path $PSScriptRoot 'windows/cfbrouter.wxs'
 $bundleSource = Join-Path $PSScriptRoot 'windows/cfbrouter-bundle.wxs'
-$wixVersion = '7.0.1'
+$wixVersion = '4.0.6'
 $workDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "cfbrouter-wix-$([Guid]::NewGuid().ToString('N'))"
 $toolDirectory = Join-Path $workDirectory 'tools'
 $wixExe = Join-Path $toolDirectory 'wix.exe'
@@ -50,7 +50,7 @@ New-Item -ItemType Directory -Force -Path $toolDirectory | Out-Null
 Push-Location $workDirectory
 try {
     Invoke-External $dotnet.Source @('tool', 'install', '--tool-path', $toolDirectory, 'wix', '--version', $wixVersion)
-    Invoke-External $wixExe @('extension', 'add', "WixToolset.BootstrapperApplications.wixext/$wixVersion")
+    Invoke-External $wixExe @('extension', 'add', "WixToolset.Bal.wixext/$wixVersion")
 
     Invoke-External $wixExe @(
         'build', '-arch', 'x64',
@@ -64,7 +64,7 @@ try {
 
     Invoke-External $wixExe @(
         'build', '-arch', 'x64',
-        '-ext', "WixToolset.BootstrapperApplications.wixext/$wixVersion",
+        '-ext', "WixToolset.Bal.wixext/$wixVersion",
         '-d', "Version=$version",
         '-d', "MsiPath=$msiPath",
         '-pdbtype', 'none',

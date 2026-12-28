@@ -39,7 +39,7 @@ version_from_workspace() {
 }
 
 VERSION="${VERSION:-$(version_from_workspace)}"
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]]; then
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.~-][A-Za-z0-9.]+)?$ ]]; then
     printf 'invalid package version: %s\n' "$VERSION" >&2
     exit 2
 fi
@@ -181,6 +181,9 @@ ConditionPathExists=/etc/cfbrouter/config.toml
 [Service]
 Type=simple
 User=cfbrouter
+StateDirectory=cfbrouter
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/cfbrouter
 Group=cfbrouter
 ExecStart=/usr/bin/cfbrouter serve --config /etc/cfbrouter/config.toml
 Restart=on-failure

@@ -23,8 +23,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -39,7 +39,7 @@ jobs:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: integration
+          shared-key: integration-release
           cache-on-failure: true
       - run: npm ci --ignore-scripts --no-audit && npm run build
         working-directory: web/admin
@@ -47,16 +47,26 @@ jobs:
       - run: |
           cargo metadata --format-version 1 --no-deps --locked |
             jq -e 'all(.packages[]; .publish == [] and .edition == "2024")'
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - run: cargo build --locked --workspace
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --locked --workspace
+      - run: cargo build --release --locked --workspace
       - name: End-to-end with Nginx, RabbitMQ, Redis and Temporal
         run: |
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx
+          export CFBROUTER_BIN_DIR=target/release
           export CFBROUTER_TEST_NGINX=/usr/sbin/nginx
           export CFBROUTER_TEST_ADAPTERS=1
           uv run --python 3.13 --project python/cfbrouter --locked --all-extras \
             --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server
+          path: |
+            target/release/cfbrouter
+            target/release/cfbrouter-agent
+          if-no-files-found: error
+          retention-days: 7
 
   python:
     strategy:
@@ -69,7 +79,7 @@ jobs:
       run:
         working-directory: python/cfbrouter
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
@@ -82,9 +92,15 @@ jobs:
       - run: uv run --no-sync mypy
       - run: uv run --no-sync pytest
       - if: matrix.python == '3.10'
-        run: uv build --no-sources
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/*-rc.* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            uv version --frozen "${version/-rc./rc}"
+          fi
+          uv build --no-sources
+          uv run --no-project --with dist/*.whl python -c "from cfbrouter import AsyncClient"
       - if: matrix.python == '3.10'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sdk
           path: python/cfbrouter/dist/cfbrouter-*
@@ -101,7 +117,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         uses: ./.github/actions/desktop-deps
       - uses: dtolnay/rust-toolchain@stable
@@ -122,11 +138,19 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo build --release --locked -p cfbrouter-agent
       - if: runner.os == 'Windows'
+        uses: actions/cache@v5
+        with:
+          path: ~/.nuget/packages
+          key: wix-${{ runner.os }}-${{ hashFiles('packaging/build-windows.ps1') }}
+      - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:VERSION = (Get-Content web/admin/package.json | ConvertFrom-Json).version
           ./packaging/build-windows.ps1
-      - uses: actions/upload-artifact@v4
+          if ($env:GITHUB_REF -like 'refs/tags/*-rc.*') {
+            Get-ChildItem dist | Rename-Item -NewName { $_.Name.Replace($env:VERSION, $env:GITHUB_REF_NAME.Substring(1)) }
+          }
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
           path: ${{ runner.os == 'Linux' && 'desktop/target/release/cfbrouter-desktop' || 'dist/*' }}

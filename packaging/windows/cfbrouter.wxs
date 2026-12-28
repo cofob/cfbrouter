@@ -11,7 +11,7 @@
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="LocalProgramsDirectory" Name="Programs">
+      <Directory Id="PerUserPrograms" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="cfbrouter" />
       </Directory>
     </StandardDirectory>
@@ -27,6 +27,7 @@
     </Feature>
 
     <Component Id="AgentExecutable" Guid="*" Directory="INSTALLFOLDER">
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
       <File Id="AgentExe" Source="$(var.AgentExe)" />
       <RegistryValue
         Root="HKCU"

@@ -9,7 +9,7 @@
     UpgradeCode="AF946250-1EE3-4706-8CE1-9693567C5E20"
     Compressed="yes">
     <BootstrapperApplication>
-      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" />
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
     </BootstrapperApplication>
     <Chain>
       <MsiPackage
