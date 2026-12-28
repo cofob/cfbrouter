@@ -1,0 +1,26 @@
+# Keep this file readable only by the account that runs cfbrouter-agent.
+server_url = "https://llm.example.org"
+idle_policy = "user" # Use "dedicated" only on a dedicated inference host.
+name = "gpu-node-1"
+
+[[profiles]]
+id = "local-vllm"
+model = "model-name"
+operation = "chat.completions"
+streaming = true
+resource_group = "gpu-0"
+base_url = "http://127.0.0.1:8000"
+command = "vllm"
+args = ["serve", "model-name", "--host", "127.0.0.1", "--port", "8000"]
+readiness_path = "/health"
+startup_timeout_seconds = 60
+unload_after_seconds = 300
+requires_gpu = true
+# stop_command = "/usr/local/bin/vllm-control"
+# stop_args = ["--url", "http://127.0.0.1:8000", "shutdown"]
+# stop_timeout_seconds = 10
+
+# Optional local API authentication. The file is read only when a request runs.
+# local_bearer_token_file = "/etc/cfbrouter/secrets/vllm-token"
+# working_directory = "/srv/models"
+# min_vram_mb = 12000

@@ -1,0 +1,51 @@
+[project]
+name = "cfbrouter"
+version = "0.1.0"
+description = "Async Python client and workflow adapters for cfbrouter"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Cofob" }]
+dependencies = ["httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+openai = ["openai>=1.68,<2"]
+pydantic-ai = [
+  "openai>=1.68,<2",
+  "opentelemetry-api>=1.28,<1.44",
+  "pydantic-ai-slim[openai]>=1,<2",
+]
+temporal = ["temporalio>=1.12,<2"]
+
+[dependency-groups]
+dev = [
+  "mypy>=1.15,<2",
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<2",
+  "ruff>=0.11,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cfbrouter"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+mypy_path = "src"
+files = ["src/cfbrouter"]
+show_error_codes = true
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+

@@ -1,0 +1,10 @@
+name: Linux GPUI dependencies
+description: Install the development libraries used by GPUI
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev libwayland-dev \
+          libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev

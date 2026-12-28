@@ -1,0 +1,37 @@
+# Проект конфигурации cfbrouter. Замените примеры на параметры своей установки.
+# Файлы секретов содержат по одному значению. Не передавайте их в Git.
+[server]
+listen = "127.0.0.1:8080"
+public_url = "https://llm.example.org"
+
+[storage]
+# Полные URI, включая параметры доступа, базу Redis и vhost RabbitMQ.
+redis_url_file = "/etc/cfbrouter/secrets/redis-url"
+rabbitmq_url_file = "/etc/cfbrouter/secrets/rabbitmq-url"
+token_hmac_key_file = "/etc/cfbrouter/secrets/token-hmac-key"
+
+[oidc]
+issuer = "https://id.example.org/tenant"
+# Только если провайдер не указывает endpoint в метаданных Discovery.
+# device_authorization_endpoint = "https://id.example.org/oauth/device"
+
+[oidc.web]
+client_id = "cfbrouter-admin-web"
+auth_method = "client_secret_basic"
+client_secret_file = "/etc/cfbrouter/secrets/web-client"
+scopes = ["openid", "profile", "groups"]
+
+[oidc.device]
+client_id = "cfbrouter-device"
+auth_method = "client_secret_basic"
+client_secret_file = "/etc/cfbrouter/secrets/device-client"
+scopes = ["openid", "groups"]
+
+[oidc.access]
+# Путь к списку ролей в ID token. Для вложенного поля укажите все ключи.
+claim_path = ["groups"]
+admin = ["cfbrouter-admin"]
+enroll = ["cfbrouter-enroll"]
+
+[direct]
+engine_start_timeout_seconds = 60
