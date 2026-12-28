@@ -156,17 +156,20 @@ jobs:
       - id: compiler
         shell: bash
         run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # Rust's dependency cache cleans target/. Keep verified executables outside it.
+      - shell: bash
+        run: mkdir -p native-bin
       - uses: actions/cache/restore@v5
         id: desktop
         with:
-          path: desktop/target/release/cfbrouter-desktop*
-          key: gpui-v2-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+          path: native-bin/cfbrouter-desktop*
+          key: gpui-v3-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Windows'
         id: agent
         uses: actions/cache/restore@v5
         with:
-          path: target/release/cfbrouter-agent.exe
-          key: agent-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'rust-toolchain.toml') }}
+          path: native-bin/cfbrouter-agent.exe
+          key: agent-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Linux' && steps.desktop.outputs.cache-hit != 'true'
         uses: ./.github/actions/desktop-deps
       - if: steps.desktop.outputs.cache-hit != 'true' || (runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true')
@@ -185,30 +188,32 @@ jobs:
         run: |
           cargo test --release --manifest-path desktop/Cargo.toml --locked
           cargo build --release --manifest-path desktop/Cargo.toml --locked
+          cp "desktop/target/release/cfbrouter-desktop${{ runner.os == 'Windows' && '.exe' || '' }}" native-bin/
       - if: steps.desktop.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: desktop/target/release/cfbrouter-desktop*
+          path: native-bin/cfbrouter-desktop*
           key: ${{ steps.desktop.outputs.cache-primary-key }}
       - if: runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cargo test --locked -p cfbrouter-agent --release
           cargo build --release --locked -p cfbrouter-agent
+          cp target/release/cfbrouter-agent.exe native-bin/
       - if: runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: target/release/cfbrouter-agent.exe
+          path: native-bin/cfbrouter-agent.exe
           key: ${{ steps.agent.outputs.cache-primary-key }}
       - if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
         run: |
-          New-Item -ItemType Directory windows-bin
-          Copy-Item target/release/cfbrouter-agent.exe, desktop/target/release/cfbrouter-desktop.exe windows-bin
+          test -s native-bin/cfbrouter-desktop.exe
+          native-bin/cfbrouter-agent.exe --help
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ runner.os == 'Linux' && 'linux' || 'windows-bin' }}
-          path: ${{ runner.os == 'Linux' && 'desktop/target/release/cfbrouter-desktop' || 'windows-bin/*' }}
+          path: native-bin/*
           if-no-files-found: error
           retention-days: 7
 
