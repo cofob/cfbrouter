@@ -120,11 +120,13 @@ jobs:
       matrix:
         include:
           - {platform: linux, artifact: packages}
+          - {platform: macos, artifact: "macos-*"}
           - {platform: windows, artifact: windows}
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ matrix.artifact }}
+          pattern: ${{ matrix.artifact }}
+          merge-multiple: true
           path: artifacts
       - uses: oras-project/setup-oras@v2
       - uses: docker/login-action@v4
@@ -172,15 +174,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: '{packages,windows,sdk}'
+          pattern: '{packages,windows,sdk,macos-*}'
           merge-multiple: true
           path: dist
       - name: Validate release asset set
         working-directory: dist
         run: |
-          ls -- ./*.msi ./*.exe ./*.deb ./*.rpm ./*.whl ./*.tar.gz
+          ls -- ./*.msi ./*.exe ./*.deb ./*.rpm ./*.whl ./*.tar.gz ./*-macos-arm64.zip ./*-macos-x86_64.zip
           files=(./*)
-          [[ ${#files[@]} == 12 ]]
+          [[ ${#files[@]} == 14 ]]
           sha256sum ./* > SHA256SUMS
       - name: Attest release asset provenance
         id: attest

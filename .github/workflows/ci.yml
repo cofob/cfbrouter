@@ -212,6 +212,70 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, arch: arm64}
+          - {os: macos-15-intel, arch: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - id: compiler
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: binaries
+        with:
+          path: |
+            target/release/cfbrouter-agent
+            desktop/target/release/cfbrouter-desktop
+          key: macos-v1-${{ matrix.os }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'desktop/Cargo.*', 'desktop/src/**', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
+      - if: steps.binaries.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-${{ matrix.arch }}
+          cache-on-failure: true
+          workspaces: |
+            .
+            desktop
+      - name: Check and build the native menu bar app and agent
+        if: steps.binaries.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          (cd desktop && cargo clippy --locked --release --all-targets -- -D warnings)
+          (cd desktop && cargo test --locked --release)
+          (cd desktop && cargo build --locked --release)
+          cargo clippy --locked --release -p cfbrouter-agent --all-targets -- -D warnings
+          cargo test --locked --release -p cfbrouter-agent
+          cargo build --locked --release -p cfbrouter-agent
+      - if: steps.binaries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            target/release/cfbrouter-agent
+            desktop/target/release/cfbrouter-desktop
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
+      - name: Package and verify the macOS app
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          packaging/build-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
   windows-package:
     needs: native
     runs-on: ubuntu-24.04

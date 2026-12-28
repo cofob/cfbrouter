@@ -54,11 +54,12 @@ pub fn start(tx: Sender<Update>) -> Sender<Action> {
 
 fn worker(rx: &Receiver<Action>, tx: &Sender<Update>) -> std::io::Result<()> {
     let exe = env::current_exe()?;
-    let auto = AutoLaunchBuilder::new()
-        .set_app_name("cfbrouter")
-        .set_app_path(&exe.to_string_lossy())
-        .build()
-        .ok();
+    let exe_path = exe.to_string_lossy();
+    let mut auto = AutoLaunchBuilder::new();
+    auto.set_app_name("cfbrouter").set_app_path(&exe_path);
+    #[cfg(target_os = "macos")]
+    auto.set_use_launch_agent(true);
+    let auto = auto.build().ok();
     let mut child = None;
     let mut login = None;
     if status().bound() {

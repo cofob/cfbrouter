@@ -7,9 +7,13 @@ mod tray;
 mod update_panel;
 #[cfg(any(windows, test))]
 mod updates;
+#[cfg(windows)]
+mod windows_flyout;
 
 use cofob_design_system::{Button, ButtonVariant, Checkbox, TextField, TextFieldState};
 use control::Update;
+#[cfg(target_os = "macos")]
+use gpui::ActivationPolicy;
 use gpui::{
     AppContext as _, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TitlebarOptions,
@@ -59,9 +63,32 @@ impl Dashboard {
         let (updates, rx) = mpsc::channel();
         let commands = control::start(updates);
         let minimize = tray.is_some();
+        #[cfg(windows)]
+        if minimize {
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active()
+                    && this.status.bound()
+                    && this.settings.is_none()
+                    && !this.opening_settings
+                    && !this.pending
+                {
+                    windows_flyout::hide(window);
+                }
+            })
+            .detach();
+        }
         let shutdown = commands.clone();
-        window.on_window_should_close(cx, move |window, _| {
+        window.on_window_should_close(cx, move |window, app| {
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            #[cfg(target_os = "macos")]
+            let _ = window;
             if minimize {
+                #[cfg(windows)]
+                windows_flyout::hide(window);
+                #[cfg(target_os = "macos")]
+                app.hide();
+                #[cfg(not(any(windows, target_os = "macos")))]
                 window.minimize_window();
                 return false;
             }
@@ -69,6 +96,7 @@ impl Dashboard {
         });
         cx.spawn_in(window, async move |this, cx| {
             let _tray = tray;
+            let mut last_size = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
@@ -77,6 +105,11 @@ impl Dashboard {
                     .update_in(cx, |this, window, cx| {
                         for action in tray_events.try_iter() {
                             if matches!(action, Action::Show | Action::Settings) {
+                                #[cfg(windows)]
+                                {
+                                    last_size = None;
+                                    windows_flyout::show(window);
+                                }
                                 window.activate_window();
                                 cx.activate(true);
                                 if matches!(action, Action::Settings) {
@@ -93,6 +126,15 @@ impl Dashboard {
                         #[cfg(windows)]
                         if this.updater.poll(&this.commands, &mut this.message) {
                             cx.notify();
+                        }
+                        let dimensions = this.dimensions();
+                        if last_size != Some(dimensions) {
+                            let (w, h) = dimensions;
+                            #[cfg(windows)]
+                            windows_flyout::resize(window, w, h);
+                            #[cfg(not(windows))]
+                            window.resize(size(px(f32::from(w)), px(f32::from(h))));
+                            last_size = Some(dimensions);
                         }
                     })
                     .is_err()
@@ -115,6 +157,20 @@ impl Dashboard {
             opening_settings: false,
             #[cfg(windows)]
             updater: update_panel::Panel::new(),
+        }
+    }
+
+    fn dimensions(&self) -> (u16, u16) {
+        if self.settings.is_some() {
+            (520, 670)
+        } else if self.pending {
+            (410, 580)
+        } else if self.status.bound() {
+            (370, 255)
+        } else if cfg!(windows) {
+            (410, 490)
+        } else {
+            (410, 400)
         }
     }
 
@@ -198,38 +254,69 @@ impl Dashboard {
     }
 
     fn connected(&self) -> Div {
+        use cofob_design_system::{StatusIndicator, Tone};
+
         let state = &self.status;
+        let paused = state.paused || !state.running || state.stopping;
+        let tone = if paused {
+            Tone::Warning
+        } else if !state.active_attempt.is_empty() {
+            Tone::Accent
+        } else if state.reason.is_empty() || state.label == "Ready" {
+            Tone::Success
+        } else {
+            Tone::Neutral
+        };
         let mut panel = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(div().text_xl().child(state.label.clone()))
-            .child(format!("Agent ID  {}", state.agent_id));
+            .gap_2()
+            .child(StatusIndicator::new(state.label.clone()).tone(tone));
         if !state.active_attempt.is_empty() {
-            panel = panel.child(format!("Active attempt  {}", state.active_attempt));
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .child(format!("Task  {}", state.active_attempt)),
+            );
         }
-        if !state.reason.is_empty() {
-            panel = panel.child(format!("Status  {}", state.reason.replace('_', " ")));
-        }
-        panel.child(if state.warm.is_empty() {
+        let models = if state.warm.is_empty() {
             "No models loaded".to_owned()
         } else {
-            format!("Warm profiles  {}",state.warm.join(", "))
-        })
-        .child(div().flex().flex_wrap().gap_2()
-            .child(self.button("pause","Pause",Action::Pause).disabled(state.paused || !state.running))
-            .child(self.button("stop","Stop now",Action::Stop).disabled(!state.running))
-            .child(self.button("resume","Resume",Action::Resume).disabled(state.running && !state.paused && !state.stopping)))
-        .child("Pause gives the current request up to 30 seconds to finish. Stop now interrupts it and releases the GPU.")
-        .child(self.button("logout","Disconnect this PC",Action::Logout))
+            format!("Loaded  {}", state.warm.join(", "))
+        };
+        let toggle = if paused {
+            self.button("resume", "Resume", Action::Resume)
+        } else {
+            self.button("pause", "Pause", Action::Pause)
+        };
+        panel.child(div().text_sm().child(models)).child(
+            div().flex().gap_2().child(toggle).child(
+                self.button("stop", "Stop now", Action::Stop)
+                    .disabled(!state.running),
+            ),
+        )
     }
 
     fn setup(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_3()
-            .child(div().text_xl().child("Connect this PC"))
-            .child("Enter your cfbrouter server URL. Approve sign-in in your browser or scan the QR code on your phone.")
-            .child(TextField::new(&self.url).label("Server URL").placeholder("https://llm.example.org"))
-            .child(TextField::new(&self.invitation).label("Invitation file (optional)").placeholder("Leave blank for browser sign-in"));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .child("Connect this PC to your cfbrouter server."),
+            )
+            .child(
+                TextField::new(&self.url)
+                    .label("Server URL")
+                    .placeholder("https://llm.example.org"),
+            )
+            .child(
+                TextField::new(&self.invitation)
+                    .label("Invitation file (optional)")
+                    .placeholder("Leave blank for browser sign-in"),
+            );
         if self.pending {
             panel = panel.child(Button::new("cancel-login", "Cancel sign-in").on_click(
                 cx.listener(|this, _, _, cx| {
@@ -303,18 +390,28 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panel = div().size_full().flex().flex_col().gap_4().p_6();
-        let mut body = div().flex().flex_col().gap_4();
+        let mut panel = div().size_full().flex().flex_col().gap_3().p_4();
+        let mut body = div().flex().flex_col().gap_3();
         if let Some(settings) = &self.settings {
             panel = panel.child(div().text_2xl().child("Settings"));
-            body = body.child(self.preferences()).child(settings.form(cx));
+            body = body.child(self.preferences());
+            if self.status.bound() {
+                body = body
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("Agent ID  {}", self.status.agent_id)),
+                    )
+                    .child(self.button("logout", "Disconnect this PC", Action::Logout));
+            }
+            body = body.child(settings.form(cx));
         } else {
             panel = panel.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_2xl().child("cfbrouter"))
+                    .child(div().text_xl().child("cfbrouter"))
                     .child(
                         Button::new("settings", "Settings")
                             .variant(ButtonVariant::Secondary)
@@ -324,6 +421,8 @@ impl Render for Dashboard {
             );
             body = if self.status.bound() {
                 body.child(self.connected())
+            } else if self.pending {
+                body.child(self.setup(cx))
             } else {
                 body.child(self.setup(cx)).child(self.preferences())
             };
@@ -380,6 +479,16 @@ fn qr_view(qr: qrcode::QrCode) -> impl IntoElement {
 
 fn main() {
     gpui_kit::platform::application().run(|cx| {
+        #[cfg(target_os = "macos")]
+        {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+            if std::env::args_os().any(|arg| arg == "--check-tray") {
+                let (actions, _events) = mpsc::channel();
+                let _tray = tray::create(actions).expect("Could not create macOS status item");
+                cx.quit();
+                return;
+            }
+        }
         cofob_design_system::init(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -390,9 +499,11 @@ fn main() {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(660.), px(760.)),
+                size(px(410.), px(400.)),
                 cx,
             ))),
+            #[cfg(windows)]
+            kind: gpui::WindowKind::PopUp,
             titlebar: Some(TitlebarOptions {
                 title: Some("cfbrouter".into()),
                 ..Default::default()
