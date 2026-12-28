@@ -32,7 +32,7 @@ installed="$temporary/unpacked/cfbrouter.app"
 codesign --verify --deep --strict --verbose=2 "$installed"
 for binary in "$installed/Contents/MacOS/"cfbrouter-*; do
     test -x "$binary"
-    lipo -verify_arch "$arch" "$binary"
+    lipo "$binary" -verify_arch "$arch"
 done
 "$installed/Contents/MacOS/cfbrouter-agent" --help
 python3 - "$installed/Contents/MacOS/cfbrouter-desktop" <<'PY'
