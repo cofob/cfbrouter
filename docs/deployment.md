@@ -21,7 +21,17 @@ cfbrouter --config config.toml check
 cfbrouter --config config.toml serve
 ```
 
-Open the [admin console](http://127.0.0.1:8080/admin/). The `hash-password` command reads a line from standard input and returns an Argon2id hash with a random salt. To store a plain-text password, use the `password` field in place of `password_hash`. The [local example](../deploy/local.example.toml) leaves the hash empty. Set it before signing in.
+Open the [admin console](http://127.0.0.1:8080/admin/). The same password approves new devices. The built-in `cfbrouter hash-password` command generates Argon2id with a random salt.
+
+You can also generate a hash with [mkpasswd](https://manpages.debian.org/trixie/whois/mkpasswd.1.en.html) or [OpenSSL](https://docs.openssl.org/master/man1/openssl-passwd/). Run one command and paste the complete output, including the leading `$`, into `[admin].password_hash` in the [local configuration](../deploy/local.example.toml).
+
+| Format | Prefix | Command |
+| --- | --- | --- |
+| yescrypt | `$y$` | `mkpasswd -m yescrypt` |
+| SHA-512-crypt | `$6$` | `mkpasswd -m sha-512` or `openssl passwd -6` |
+| SHA-256-crypt | `$5$` | `mkpasswd -m sha-256` or `openssl passwd -5` |
+
+Specify the method explicitly because tool defaults vary. The server verifies hashes internally. It does not need either utility at runtime. To use a plain-text password, set `password` instead of `password_hash`. Restart the server after changing the configuration.
 
 By default, the server creates `cfbrouter.sqlite3` in its working directory. This database holds jobs, results, credentials, the signing key, and delivery acknowledgments. To choose another location, set `sqlite_path` to an absolute path under `[storage]`. The directory must exist and be writable. The systemd service uses `/var/lib/cfbrouter`. Mount a persistent volume there for Docker. To back up the database, use SQLite's backup facility or stop the server before copying the database and its WAL files. Run one server instance.
 

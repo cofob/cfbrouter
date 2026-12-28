@@ -3,7 +3,8 @@ listen = "127.0.0.1:8080"
 public_url = "http://127.0.0.1:8080"
 
 [admin]
-# Paste the output of cfbrouter hash-password here. For a plain-text password, use password instead.
+# Paste the full output of cfbrouter hash-password, mkpasswd -m yescrypt or openssl passwd -6.
+# For a plain-text password, use password instead.
 password_hash = ""
 
 # Without a storage section, the server creates cfbrouter.sqlite3 in the working directory.

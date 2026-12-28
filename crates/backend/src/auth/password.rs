@@ -1,6 +1,7 @@
+mod hash;
+
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::{PasswordHash, PasswordVerifier};
 use axum::{
     Form,
     extract::State,
@@ -10,32 +11,13 @@ use axum::{
 use serde::Deserialize;
 
 use super::{Auth, local_session_subject, response_no_store};
+pub(super) use hash::{validate_password_hash, verify};
 
 const MAX_ATTEMPTS_PER_MINUTE: usize = 12;
 
 #[derive(Deserialize)]
 pub(super) struct LoginForm {
     password: String,
-}
-
-pub(super) fn validate_password_hash(value: &str) -> anyhow::Result<()> {
-    let parsed = PasswordHash::new(value)?;
-    anyhow::ensure!(
-        parsed.algorithm.as_str() == "argon2id" && parsed.salt.is_some() && parsed.hash.is_some(),
-        "local password hash must use Argon2id"
-    );
-    Ok(())
-}
-
-pub(super) fn verify(value: &str, password: &str) -> bool {
-    if validate_password_hash(value).is_err() {
-        return false;
-    }
-    PasswordHash::new(value).is_ok_and(|hash| {
-        argon2::Argon2::default()
-            .verify_password(password.as_bytes(), &hash)
-            .is_ok()
-    })
 }
 
 pub(super) async fn login_page(State(auth): State<Auth>, headers: HeaderMap) -> Response {
@@ -119,21 +101,4 @@ pub(super) fn take_attempt(auth: &Auth) -> bool {
     }
     attempts.push_back(now);
     true
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn password_hash_round_trip_and_reject_malformed_input() {
-        use super::*;
-        use argon2::PasswordHasher;
-        let salt = argon2::password_hash::SaltString::encode_b64(&[7_u8; 16]).unwrap();
-        let encoded = argon2::Argon2::default()
-            .hash_password(b"correct horse battery staple", &salt)
-            .unwrap()
-            .to_string();
-        assert!(verify(&encoded, "correct horse battery staple"));
-        assert!(!verify(&encoded, "wrong password"));
-        assert!(validate_password_hash("nope").is_err());
-    }
 }
