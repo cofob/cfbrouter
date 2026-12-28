@@ -7,7 +7,7 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 #[cfg(target_os = "macos")]
 pub(super) fn cpu_ticks() -> (u64, u64) {
     static HOST: OnceLock<libc::mach_port_t> = OnceLock::new();
-    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+    let host = *HOST.get_or_init(|| unsafe { mach2::mach_init::mach_host_self() });
     let mut info: libc::host_cpu_load_info_data_t = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
     let result = unsafe {
@@ -15,7 +15,7 @@ pub(super) fn cpu_ticks() -> (u64, u64) {
             host,
             libc::HOST_CPU_LOAD_INFO,
             (&raw mut info).cast(),
-            &mut count,
+            &raw mut count,
         )
     };
     if result != libc::KERN_SUCCESS || count < libc::HOST_CPU_LOAD_INFO_COUNT {
