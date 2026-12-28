@@ -11,9 +11,7 @@
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="PerUserPrograms" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="cfbrouter" />
-      </Directory>
+      <Directory Id="INSTALLFOLDER" Name="cfbrouter" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -26,7 +24,7 @@
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
 
-    <Component Id="AgentExecutable" Guid="*" Directory="INSTALLFOLDER">
+    <Component Id="AgentExecutable" Guid="BC0A5C9D-9863-4A96-8A01-2483664A9410" Directory="INSTALLFOLDER">
       <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
       <File Id="AgentExe" Source="$(var.AgentExe)" />
       <RegistryValue
@@ -38,7 +36,7 @@
         KeyPath="yes" />
     </Component>
 
-    <Component Id="DesktopExecutable" Guid="*" Directory="INSTALLFOLDER">
+    <Component Id="DesktopExecutable" Guid="1FAAED71-5BB2-441D-B5F8-7BE7E138F6EA" Directory="INSTALLFOLDER">
       <File Id="DesktopExe" Source="$(var.DesktopExe)" />
       <RegistryValue
         Root="HKCU"
@@ -49,7 +47,7 @@
         KeyPath="yes" />
     </Component>
 
-    <Component Id="StartMenuShortcut" Guid="*" Directory="ApplicationProgramsFolder">
+    <Component Id="StartMenuShortcut" Guid="17F78B64-4D31-47FC-BB92-675DD6BE6F6D" Directory="ApplicationProgramsFolder">
       <Shortcut
         Id="DesktopShortcut"
         Name="cfbrouter"

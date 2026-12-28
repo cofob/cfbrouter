@@ -50,6 +50,13 @@ jobs:
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - run: cargo test --release --locked --workspace
       - run: cargo build --release --locked --workspace
+      - name: End-to-end with SQLite and built-in login
+        env:
+          CFBROUTER_BIN_DIR: target/release
+          CFBROUTER_TEST_LOCAL: '1'
+        run: |
+          uv run --python 3.13 --project python/cfbrouter --locked --all-extras \
+            --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
       - name: End-to-end with Nginx, RabbitMQ, Redis and Temporal
         run: |
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx
@@ -118,12 +125,21 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/desktop-deps
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - id: compiler
+        shell: bash
+        run: echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: desktop
+        with:
+          path: desktop/target/release/cfbrouter-desktop*
+          key: gpui-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+      - if: runner.os == 'Linux' && steps.desktop.outputs.cache-hit != 'true'
+        uses: ./.github/actions/desktop-deps
+      - if: runner.os == 'Windows' || steps.desktop.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: native-${{ matrix.platform }}
           cache-on-failure: true
@@ -131,8 +147,15 @@ jobs:
             .
             desktop
       - run: cargo fmt --manifest-path desktop/Cargo.toml -- --check
-      - run: cargo clippy --release --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo build --release --manifest-path desktop/Cargo.toml --locked
+      - if: steps.desktop.outputs.cache-hit != 'true'
+        run: cargo clippy --release --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - if: steps.desktop.outputs.cache-hit != 'true'
+        run: cargo build --release --manifest-path desktop/Cargo.toml --locked
+      - if: steps.desktop.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: desktop/target/release/cfbrouter-desktop*
+          key: ${{ steps.desktop.outputs.cache-primary-key }}
       - if: runner.os == 'Windows'
         run: cargo test --locked -p cfbrouter-agent --release
       - if: runner.os == 'Windows'
@@ -147,6 +170,7 @@ jobs:
         run: |
           $env:VERSION = (Get-Content web/admin/package.json | ConvertFrom-Json).version
           ./packaging/build-windows.ps1
+          ./packaging/test-windows.ps1
           if ($env:GITHUB_REF -like 'refs/tags/*-rc.*') {
             Get-ChildItem dist | Rename-Item -NewName { $_.Name.Replace($env:VERSION, $env:GITHUB_REF_NAME.Substring(1)) }
           }
