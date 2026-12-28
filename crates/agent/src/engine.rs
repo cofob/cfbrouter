@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::io;
 use std::{process::Stdio, time::Instant};
+mod server;
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -11,15 +12,19 @@ use tokio::{
     time::{sleep, timeout, timeout_at},
 };
 
-use crate::config::ProfileConfig;
+use crate::{
+    config::{ProfileConfig, ProviderKind},
+    provider::ProviderSession,
+};
 use cfbrouter_protocol::FromAgent;
 
 pub struct ManagedEngine {
     pub profile_id: String,
-    pub child: Child,
+    child: Option<Child>,
     process_group: Option<i32>,
     pub base_url: String,
     pub last_used: Instant,
+    provider_session: Option<ProviderSession>,
     stop_command: Option<String>,
     stop_args: Vec<String>,
     stop_timeout_seconds: u64,
@@ -30,43 +35,29 @@ pub struct ManagedEngine {
 
 impl ManagedEngine {
     pub async fn start(profile: &ProfileConfig) -> Result<Self> {
-        let mut command = Command::new(&profile.command);
-        command.args(&profile.args);
-        if let Some(directory) = &profile.working_directory {
-            command.current_dir(directory);
-        }
-        command.envs(&profile.env);
-        if profile.inherit_output {
-            command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-        } else {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        command.stdin(Stdio::null()).kill_on_drop(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // The profile command is the only process placed in this new group.
-            unsafe {
-                command.as_std_mut().pre_exec(|| {
-                    if libc::setpgid(0, 0) == -1 {
-                        Err(io::Error::last_os_error())
-                    } else {
-                        Ok(())
-                    }
-                });
+        let (child, process_group, provider_session) = match profile.provider {
+            ProviderKind::Custom => {
+                let (child, process_group) = spawn_profile(profile)?;
+                (Some(child), process_group, None)
             }
-        }
-
-        let child = command
-            .spawn()
-            .with_context(|| format!("could not start profile {}", profile.id))?;
-        let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
+            ProviderKind::Ollama | ProviderKind::LmStudio => {
+                let mut provider = ProviderSession::new(profile).await?;
+                let (mut starting, process_group) =
+                    server::ensure_provider_server(profile, &provider).await?;
+                if let Err(error) = provider.load_model().await {
+                    terminate_process(starting.0.take(), process_group).await;
+                    return Err(error);
+                }
+                (starting.0.take(), process_group, Some(provider))
+            }
+        };
         let mut engine = Self {
             profile_id: profile.id.clone(),
             child,
             process_group,
             base_url: profile.base_url.clone(),
             last_used: Instant::now(),
+            provider_session,
             stop_command: profile.stop_command.clone(),
             stop_args: profile.stop_args.clone(),
             stop_timeout_seconds: profile.stop_timeout_seconds,
@@ -74,6 +65,9 @@ impl ManagedEngine {
             env: profile.env.clone(),
             stopped: false,
         };
+        if engine.provider_session.is_some() {
+            return Ok(engine);
+        }
         let readiness = format!(
             "{}{}",
             profile.base_url.trim_end_matches('/'),
@@ -89,6 +83,8 @@ impl ManagedEngine {
         loop {
             if let Some(status) = engine
                 .child
+                .as_mut()
+                .expect("custom profile has a child")
                 .try_wait()
                 .context("could not inspect engine process")?
             {
@@ -120,6 +116,15 @@ impl ManagedEngine {
             return;
         }
         self.stopped = true;
+        if let Some(provider) = &mut self.provider_session {
+            if provider.stop().await {
+                terminate_process(self.child.take(), self.process_group.take()).await;
+            } else {
+                // Other clients still use this provider, so detach from its server process.
+                self.child.take();
+            }
+            return;
+        }
         if let Some(program) = &self.stop_command {
             let mut command = Command::new(program);
             command
@@ -144,41 +149,7 @@ impl ManagedEngine {
                 let _ = timeout(std::time::Duration::from_secs(1), hook.wait()).await;
             }
         }
-        if self.process_group.is_some() {
-            #[cfg(unix)]
-            if let Some(group) = self.process_group {
-                unsafe {
-                    libc::kill(-group, libc::SIGTERM);
-                }
-            }
-            #[cfg(windows)]
-            {
-                if let Some(pid) = self.child.id() {
-                    let pid = pid.to_string();
-                    let _ = Command::new("taskkill")
-                        .args(["/PID", pid.as_str(), "/T", "/F"])
-                        .status()
-                        .await;
-                }
-            }
-            let exited = matches!(
-                timeout(std::time::Duration::from_secs(3), self.child.wait()).await,
-                Ok(Ok(_)),
-            );
-            if !exited {
-                #[cfg(unix)]
-                if let Some(group) = self.process_group {
-                    unsafe {
-                        libc::kill(-group, libc::SIGKILL);
-                    }
-                }
-                let _ = self.child.start_kill();
-                let _ = self.child.wait().await;
-            }
-        } else {
-            let _ = self.child.start_kill();
-            let _ = self.child.wait().await;
-        }
+        terminate_process(self.child.take(), self.process_group.take()).await;
     }
 }
 
@@ -193,7 +164,86 @@ impl Drop for ManagedEngine {
                 libc::kill(-group, libc::SIGKILL);
             }
         }
-        let _ = self.child.start_kill();
+        if let Some(child) = &mut self.child {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+fn spawn_profile(profile: &ProfileConfig) -> Result<(Child, Option<i32>)> {
+    let mut command = Command::new(&profile.command);
+    command.args(&profile.args);
+    if let Some(directory) = &profile.working_directory {
+        command.current_dir(directory);
+    }
+    command.envs(&profile.env);
+    if profile.inherit_output {
+        command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    } else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    isolate_process_group(&mut command);
+    let child = command
+        .spawn()
+        .with_context(|| format!("could not start profile {}", profile.id))?;
+    let process_group = child.id().and_then(|pid| i32::try_from(pid).ok());
+    Ok((child, process_group))
+}
+
+fn isolate_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // The managed process is the only process placed in this new group.
+        unsafe {
+            command.as_std_mut().pre_exec(|| {
+                if libc::setpgid(0, 0) == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+async fn terminate_process(mut child: Option<Child>, process_group: Option<i32>) {
+    #[cfg(not(unix))]
+    let _ = process_group;
+    let Some(mut child) = child.take() else {
+        return;
+    };
+    #[cfg(unix)]
+    if let Some(group) = process_group {
+        unsafe {
+            libc::kill(-group, libc::SIGTERM);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let pid = pid.to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", pid.as_str(), "/T", "/F"])
+            .status()
+            .await;
+    }
+
+    let exited = matches!(
+        timeout(std::time::Duration::from_secs(3), child.wait()).await,
+        Ok(Ok(_)),
+    );
+    if !exited {
+        #[cfg(unix)]
+        if let Some(group) = process_group {
+            unsafe {
+                libc::kill(-group, libc::SIGKILL);
+            }
+        }
+        let _ = child.start_kill();
+        let _ = child.wait().await;
     }
 }
 

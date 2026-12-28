@@ -1,6 +1,7 @@
 mod config;
 mod engine;
 mod host;
+mod provider;
 mod runtime;
 mod storage;
 

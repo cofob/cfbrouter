@@ -44,10 +44,20 @@ pub enum IdlePolicy {
     Dedicated,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    Custom,
+    Ollama,
+    LmStudio,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProfileConfig {
     pub id: String,
+    pub provider: ProviderKind,
     pub model: String,
     pub operation: String,
     pub resource_group: String,
@@ -75,6 +85,7 @@ impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
             id: String::new(),
+            provider: ProviderKind::Custom,
             model: String::new(),
             operation: String::new(),
             resource_group: String::new(),
@@ -152,7 +163,6 @@ impl Config {
                 ("model", &profile.model),
                 ("operation", &profile.operation),
                 ("resource_group", &profile.resource_group),
-                ("command", &profile.command),
             ] {
                 if value.trim().is_empty() {
                     bail!("profile {} has an empty {name}", profile.id);
@@ -162,6 +172,24 @@ impl Config {
                 bail!("duplicate profile id {}", profile.id);
             }
             validate_local_url(&profile.base_url, "profile base_url")?;
+            if profile.provider == ProviderKind::Custom && profile.command.trim().is_empty() {
+                bail!("profile {} has an empty command", profile.id);
+            }
+            if profile.provider != ProviderKind::Custom
+                && !matches!(
+                    profile.operation.as_str(),
+                    "chat.completions" | "embeddings"
+                )
+            {
+                bail!(
+                    "profile {} uses an operation that is not supported by its local provider",
+                    profile.id
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            if profile.provider == ProviderKind::LmStudio {
+                bail!("LM Studio profiles are supported on macOS only");
+            }
             if profile.startup_timeout_seconds == 0 {
                 bail!(
                     "profile {} startup timeout must be at least one second",
@@ -322,6 +350,10 @@ fn default_config_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("APPDATA") {
         return Some(PathBuf::from(path).join("cfbrouter/agent.toml"));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(macos_config_path(std::path::Path::new(&home)));
+    }
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/cfbrouter/agent.toml"))
 }
 
@@ -333,15 +365,32 @@ fn default_state_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("LOCALAPPDATA") {
         return PathBuf::from(path).join("cfbrouter/state");
     }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return macos_state_dir(std::path::Path::new(&home));
+    }
     std::env::var_os("HOME").map_or_else(
         || PathBuf::from(".cfbrouter"),
         |home| PathBuf::from(home).join(".local/state/cfbrouter"),
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_config_path(home: &std::path::Path) -> PathBuf {
+    home.join("Library/Application Support/cfbrouter/agent.toml")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_state_dir(home: &std::path::Path) -> PathBuf {
+    home.join("Library/Application Support/cfbrouter/state")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Config, ProfileConfig, endpoint, normalize_server_url};
+    use super::{
+        Config, ProfileConfig, ProviderKind, endpoint, macos_config_path, macos_state_dir,
+        normalize_server_url,
+    };
 
     fn valid_profile() -> ProfileConfig {
         ProfileConfig {
@@ -440,6 +489,19 @@ mod tests {
     }
 
     #[test]
+    fn macos_defaults_use_application_support() {
+        let home = std::path::Path::new("/Users/test");
+        assert_eq!(
+            macos_config_path(home),
+            home.join("Library/Application Support/cfbrouter/agent.toml")
+        );
+        assert_eq!(
+            macos_state_dir(home),
+            home.join("Library/Application Support/cfbrouter/state")
+        );
+    }
+
+    #[test]
     fn profile_stop_command_configuration_is_validated() {
         let valid = Config {
             profiles: vec![ProfileConfig {
@@ -475,5 +537,71 @@ mod tests {
             ..Config::default()
         };
         assert!(too_long.validate().is_err());
+    }
+
+    #[test]
+    fn local_provider_profiles_do_not_require_a_custom_command() {
+        let profile = ProfileConfig {
+            id: "ollama-chat".to_owned(),
+            provider: ProviderKind::Ollama,
+            model: "llama3.2".to_owned(),
+            operation: "chat.completions".to_owned(),
+            resource_group: "gpu".to_owned(),
+            base_url: "http://127.0.0.1:11434".to_owned(),
+            readiness_path: "/api/tags".to_owned(),
+            ..ProfileConfig::default()
+        };
+        assert!(
+            Config {
+                profiles: vec![profile],
+                ..Config::default()
+            }
+            .validate()
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn custom_provider_remains_the_default_and_requires_its_command() {
+        let profile: ProfileConfig = toml::from_str(
+            r#"
+                id = "custom-chat"
+                model = "test-model"
+                operation = "chat.completions"
+                resource_group = "gpu"
+                base_url = "http://127.0.0.1:8000"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(profile.provider, ProviderKind::Custom);
+        assert!(
+            Config {
+                profiles: vec![profile],
+                ..Config::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn lm_studio_profiles_are_rejected_outside_macos() {
+        let profile = ProfileConfig {
+            id: "lm-studio".to_owned(),
+            provider: ProviderKind::LmStudio,
+            model: "publisher/model".to_owned(),
+            operation: "chat.completions".to_owned(),
+            resource_group: "gpu".to_owned(),
+            base_url: "http://127.0.0.1:1234".to_owned(),
+            ..ProfileConfig::default()
+        };
+        let error = Config {
+            profiles: vec![profile],
+            ..Config::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(error.to_string().contains("macOS only"));
     }
 }

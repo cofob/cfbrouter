@@ -1,6 +1,10 @@
 use std::{collections::VecDeque, time::Instant};
 
+#[cfg(not(target_os = "macos"))]
 use tokio::{process::Command, time::timeout};
+
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 
 use crate::{
     config::{Config, IdlePolicy, ProfileConfig},
@@ -105,9 +109,9 @@ impl HostMonitor {
                 },
             )
         });
-        let free_memory = free_system_memory_mb();
+        let free_memory = free_system_memory_mb().await;
         let gpu = if gpu_check != GpuCheck::Disabled && profile.requires_gpu {
-            gpu_snapshot(&profile.resource_group).await
+            gpu_snapshot(&profile.resource_group, free_memory).await
         } else {
             None
         };
@@ -180,31 +184,44 @@ fn evaluate_snapshot(
     }
 }
 
-async fn gpu_snapshot(resource_group: &str) -> Option<(f32, u64)> {
-    let index = resource_group
-        .rsplit_once('-')
-        .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
-        .unwrap_or(0);
-    let command = Command::new("nvidia-smi")
-        .args([
-            format!("--id={index}"),
-            "--query-gpu=utilization.gpu,memory.free".to_owned(),
-            "--format=csv,noheader,nounits".to_owned(),
-        ])
-        .output();
-    let output = timeout(std::time::Duration::from_secs(2), command)
-        .await
-        .ok()?
-        .ok()?;
-    if !output.status.success() {
-        return None;
+async fn gpu_snapshot(
+    resource_group: &str,
+    available_system_memory_mb: Option<u64>,
+) -> Option<(f32, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::gpu_snapshot(resource_group, available_system_memory_mb).await
     }
-    let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
-    let mut fields = line.split(',').map(str::trim);
-    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = available_system_memory_mb;
+        let index = resource_group
+            .rsplit_once('-')
+            .and_then(|(_, suffix)| suffix.parse::<u32>().ok())
+            .unwrap_or(0);
+        let command = Command::new("nvidia-smi")
+            .args([
+                format!("--id={index}"),
+                "--query-gpu=utilization.gpu,memory.free".to_owned(),
+                "--format=csv,noheader,nounits".to_owned(),
+            ])
+            .output();
+        let output = timeout(std::time::Duration::from_secs(2), command)
+            .await
+            .ok()?
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
+        let mut fields = line.split(',').map(str::trim);
+        Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+    }
 }
 
-fn free_system_memory_mb() -> Option<u64> {
+#[allow(clippy::unused_async)]
+async fn free_system_memory_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -217,6 +234,10 @@ fn free_system_memory_mb() -> Option<u64> {
             .ok()
             .map(|kb| kb / 1024)
     }
+    #[cfg(target_os = "macos")]
+    {
+        macos::free_system_memory_mb().await
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -227,9 +248,9 @@ fn free_system_memory_mb() -> Option<u64> {
         if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
             return None;
         }
-        return Some((status.ullAvailPhys / (1024 * 1024)) as u64);
+        Some(status.ullAvailPhys / (1024 * 1024))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
@@ -273,12 +294,17 @@ fn cpu_ticks() -> (u64, u64) {
     (kernel.saturating_add(user), idle)
 }
 
+#[cfg(target_os = "macos")]
+fn cpu_ticks() -> (u64, u64) {
+    macos::cpu_ticks()
+}
+
 #[cfg(windows)]
 fn filetime_value(value: windows_sys::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn cpu_ticks() -> (u64, u64) {
     (0, 0)
 }
@@ -410,7 +436,14 @@ async fn user_is_idle(idle_minutes: u64) -> Option<bool> {
     Some(elapsed_ms >= idle_minutes.saturating_mul(60_000))
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+async fn user_is_idle(idle_minutes: u64) -> Option<bool> {
+    tokio::task::spawn_blocking(move || macos::user_is_idle(idle_minutes))
+        .await
+        .ok()?
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 async fn user_is_idle(_idle_minutes: u64) -> Option<bool> {
     None
 }
