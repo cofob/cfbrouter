@@ -16,7 +16,7 @@ By default, the agent waits for 15 minutes without user input and for low system
 
 Choose **Pause** to stop accepting work. To interrupt a request and free the GPU immediately, choose **Stop now** from the tray or app. Choose **Resume** to accept work again.
 
-On Windows, choose **Check for updates** to check GitHub Releases. Automatic daily checks are optional. Stable builds offer newer stable releases. Release candidates can also offer newer candidates. The app asks before installing an update and verifies the MSI against its release attestation.
+On Windows, **Check for updates** is off by default. Enable it during setup or in **Settings** for daily checks on GitHub Releases while the app runs. **Check now** runs one check without changing your preference. Stable builds offer newer stable releases. Release candidates can also offer newer candidates. A Windows prompt asks before installation. If you accept, the app downloads the MSI and checks its digest, release tag and GitHub workflow against the signed attestation. A failed check blocks installation. After a successful check, the app starts Windows Installer and shuts down the agent.
 
 ## Connect an application
 

@@ -114,7 +114,7 @@ packaging/build-windows.sh
 
 ## Releases
 
-CI checks pull requests and `main`. A new push cancels outdated checks on the same branch. npm, uv, and Cargo caches are keyed by dependencies and platform. CI reuses a tested desktop binary when the source, Rust version, and GPUI build settings match. A Windows runner installs the EXE, runs the agent, and uninstalls the app.
+CI checks pull requests and `main`. A new push cancels outdated checks on the same branch. npm, uv, and Cargo caches are keyed by dependencies and platform. CI reuses a tested desktop binary when the source, Rust version, and GPUI build settings match. A Windows runner tests the EXE installation and removal. It then installs an earlier MSI, upgrades it, and checks that Windows lists exactly one registration for the new version.
 
 Before a release, synchronize the versions in `Cargo.toml`, `desktop/Cargo.toml`, `web/admin/package.json`, and `python/cfbrouter/pyproject.toml`. Update the lockfiles. Once CI passes, tag the tested commit. These commands create the first release candidate.
 
@@ -125,14 +125,17 @@ git push origin v0.1.0-rc.1
 
 - A `vX.Y.Z-rc.N` tag runs checks, publishes to GHCR, and creates a GitHub prerelease. The Python package version is `X.Y.ZrcN`. The last numeric field in the MSI version is `100 × Z + N` for a release candidate and `100 × Z + 99` for a stable release. This lets Windows Installer upgrade a release candidate to the stable version.
 - A `vX.Y.Z` tag also publishes `cfbrouter` to PyPI through Trusted Publishing. Before the first stable tag, register a publisher for this repository, the `release.yml` workflow, and the `pypi` GitHub environment. The Rust crates stay unpublished.
-- The `cfbrouter-backend` and `cfbrouter-agent` Docker images use the tested binaries. GHCR stores Linux and Windows packages as `cfbrouter-linux` and `cfbrouter-windows` OCI artifacts. CI downloads them again after upload and verifies their SHA-256 checksums. GitHub Releases includes the installers, two static musl archives, the Python package, and `SHA256SUMS`. GitHub issues an attestation for each file.
+- The `cfbrouter-backend` and `cfbrouter-agent` Docker images use the tested binaries. GHCR stores Linux and Windows packages as `cfbrouter-linux` and `cfbrouter-windows` OCI artifacts. CI downloads them again after upload and verifies their SHA-256 checksums. GitHub Releases includes the installers, two static musl archives, the Python package, and `SHA256SUMS`. GitHub attests these files together. The release also includes the detached Sigstore bundle `cfbrouter.sigstore.json` for the Windows updater.
 
 Download the release files into one directory. Verify the origin of the checksum manifest, then check every file against it.
 
 ```sh
 gh attestation verify SHA256SUMS --repo cofob/cfbrouter --signer-workflow cofob/cfbrouter/.github/workflows/release.yml
 sha256sum --check SHA256SUMS
+gh attestation verify ./*.msi --bundle cfbrouter.sigstore.json --repo cofob/cfbrouter --signer-workflow cofob/cfbrouter/.github/workflows/release.yml
 ```
+
+To test the built-in verifier from the checkout, set `CFBROUTER_TEST_TAG` to the full tag including `v` and `CFBROUTER_TEST_DIST` to the absolute path of the downloaded release. Run `cargo test --manifest-path desktop/Cargo.toml --release --locked verify_release_assets -- --ignored`. It must accept the signed MSI and reject a different digest or tag.
 
 ## Prototype limitations
 

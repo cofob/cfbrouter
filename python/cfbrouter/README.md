@@ -34,7 +34,9 @@ async def summarize(text: str) -> str | None:
         async with create_async_openai(client, reply_to="summaries") as openai:
             answer = await openai.chat.completions.create(
                 model="local-chat",
-                messages=[{"role": "user", "content": f"Summarize this document.\n{text}"}],
+                messages=[
+                    {"role": "user", "content": f"Summarize this document.\n{text}"}
+                ],
             )
             return answer.choices[0].message.content
 ```
@@ -56,7 +58,9 @@ from cfbrouter.adapters.pydantic_ai import QueuedPydanticAI
 
 async def summarize(text: str) -> str:
     async with AsyncClient() as client:
-        async with QueuedPydanticAI("local-chat", client, reply_to="summaries") as queued:
+        async with QueuedPydanticAI(
+            "local-chat", client, reply_to="summaries"
+        ) as queued:
             agent = Agent(queued.model)
             result = await agent.run(f"Summarize this document.\n{text}")
             return result.output

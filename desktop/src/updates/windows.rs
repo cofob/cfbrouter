@@ -18,11 +18,10 @@ use windows_sys::Win32::{
 const RELEASES: &str = "https://api.github.com/repos/cofob/cfbrouter/releases?per_page=100";
 const MIB: u64 = 1024 * 1024;
 
-#[derive(Clone, Copy)]
 pub enum Command {
     Toggle,
     Check,
-    Install,
+    Install(String),
 }
 
 pub enum Event {
@@ -138,7 +137,7 @@ fn worker(rx: &Receiver<Command>, tx: &Sender<Event>, dir: &Path) {
                 Err(_) => return,
             },
         };
-        match action {
+        let approved = match action {
             Command::Toggle => {
                 let next = Schedule {
                     enabled: !schedule.enabled,
@@ -176,9 +175,12 @@ fn worker(rx: &Receiver<Command>, tx: &Sender<Event>, dir: &Path) {
                 }
                 continue;
             }
-            Command::Install => (),
-        }
-        if let Some((tag, url)) = &available {
+            Command::Install(tag) => tag,
+        };
+        // A prompt may stay open past the next check. Consent only covers its tag.
+        if let Some((tag, url)) = &available
+            && tag == &approved
+        {
             let _ = tx.send(Event::Installing);
             match install(dir, tag, url) {
                 Ok(_lock) => {

@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button } from '@cofob2/design-system-react'
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CheckboxGroup,
+  Dialog,
+  Heading,
+  Select,
+  Stat,
+  StatusIndicator,
+  Table,
+  Tabs,
+  TextField,
+  ThemeToggle,
+  type Tone,
+} from '@cofob2/design-system-react'
 import {
   ApiError,
   cancelJob,
@@ -35,6 +51,14 @@ const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'invitations', label: 'Invitations' },
 ]
 
+const JOB_TONES: Record<string, Tone> = {
+  queued: 'info',
+  running: 'accent',
+  succeeded: 'success',
+  failed: 'danger',
+  expired: 'warning',
+}
+
 const CANCELLABLE = new Set(['accepted', 'queued', 'leased', 'running'])
 
 type SecretState = { title: string; value: string } | null
@@ -49,6 +73,11 @@ export function App() {
   const [now, setNow] = useState(() => Date.now())
   const [signedOut, setSignedOut] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [confirmation, setConfirmation] = useState<{
+    title: string
+    label: string
+    run: () => Promise<void>
+  } | null>(null)
   const [secret, setSecret] = useState<SecretState>(null)
   const [statusFilter, setStatusFilter] = useState('all')
   const [modelFilter, setModelFilter] = useState('all')
@@ -152,22 +181,24 @@ export function App() {
     }
   }
 
-  async function onCancel(job: Job) {
-    if (!window.confirm(`Cancel job ${job.id}?`)) return
-    await runAction(() => cancelJob(job.id, job.app_id))
-  }
-
-  async function onDeleteAgent(agent: Agent) {
-    if (!window.confirm(`Remove agent ${agent.name || agent.id}?`)) return
-    await runAction(() => deleteAgent(agent.id))
-  }
-
-  async function onDeleteToken(token: TokenRecord) {
-    if (!window.confirm(`Revoke token ${token.id}?`)) return
-    await runAction(async () => {
-      await deleteToken(token.id)
-      await refreshTokens()
+  function onCancel(job: Job) {
+    setConfirmation({
+      title: `Cancel job ${job.id}?`,
+      label: 'Cancel job',
+      run: () => cancelJob(job.id, job.app_id),
     })
+  }
+
+  function onDeleteAgent(agent: Agent) {
+    setConfirmation({
+      title: `Remove agent ${agent.name || agent.id}?`,
+      label: 'Remove',
+      run: () => deleteAgent(agent.id),
+    })
+  }
+
+  function onDeleteToken(token: TokenRecord) {
+    setConfirmation({ title: `Revoke token ${token.id}?`, label: 'Revoke', run: () => deleteToken(token.id) })
   }
 
   async function onCreateInvitation() {
@@ -221,30 +252,320 @@ export function App() {
   if (signedOut) {
     return (
       <main className="app">
-        <h1>You have signed out of cfbrouter</h1>
+        <Heading level={1}>You have signed out of cfbrouter</Heading>
         <a href="/auth/login">Sign in again</a>
       </main>
     )
   }
 
-  function toggleScope(id: string) {
-    setScopes((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]))
+  const sections: Record<TabId, React.ReactNode> = {
+    overview: overview && (
+      <section className="stack">
+        <div className="cards">
+          <StatCard label="Queued" value={stats.queued} />
+          <StatCard label="Running" value={stats.running} />
+          <StatCard label="Succeeded" value={stats.succeeded} />
+          <StatCard label="Failed" value={stats.failed} />
+          <StatCard label="Expired" value={stats.expired} />
+          <StatCard label="Cancelled" value={stats.cancelled} />
+          <StatCard label="Direct requests" value={stats.direct} />
+          <StatCard label="Failed direct requests" value={stats.direct_failed} />
+        </div>
+
+        <div className="grid-2">
+          <Card className="panel">
+            <Heading level={2} size="md">
+              Analytics
+            </Heading>
+            <dl className="metrics">
+              <div>
+                <dt>Active and queued jobs</dt>
+                <dd>{queueLoad.toLocaleString('en-US')}</dd>
+              </div>
+              <div>
+                <dt>Finished jobs</dt>
+                <dd>{finished.toLocaleString('en-US')}</dd>
+              </div>
+              <div>
+                <dt>Success rate</dt>
+                <dd>{successRate === null ? '—' : formatPercent(successRate)}</dd>
+              </div>
+              <div>
+                <dt>Failure rate</dt>
+                <dd>{failRate === null ? '—' : formatPercent(failRate)}</dd>
+              </div>
+              <div>
+                <dt>Direct request failure rate</dt>
+                <dd>{directFailRate === null ? '—' : formatPercent(directFailRate)}</dd>
+              </div>
+              <div>
+                <dt>Idle agents</dt>
+                <dd>
+                  {idleAgents.toLocaleString('en-US')} of {agents.length.toLocaleString('en-US')}
+                </dd>
+              </div>
+              <div>
+                <dt>Jobs in this sample</dt>
+                <dd>{jobs.length.toLocaleString('en-US')}</dd>
+              </div>
+            </dl>
+          </Card>
+          <Card className="panel">
+            <Heading level={2} size="md">
+              Status breakdown
+            </Heading>
+            <StatusGraph stats={stats} />
+          </Card>
+        </div>
+
+        <div className="grid-3">
+          <CountList title="Jobs by status" rows={jobsByStatus} mapLabel={statusLabel} />
+          <CountList title="Jobs by model" rows={jobsByModel} />
+          <CountList title="Jobs by operation" rows={jobsByOperation} />
+        </div>
+
+        <Card className="panel">
+          <Heading level={2} size="md">
+            Recent jobs
+          </Heading>
+          <JobsTable jobs={jobs.slice(0, 8)} busy={busy} onCancel={onCancel} />
+        </Card>
+      </section>
+    ),
+    agents: overview && (
+      <section className="stack">
+        {agents.length === 0 ? <p className="muted">No agents connected.</p> : null}
+        {agents.map((agent) => (
+          <Card className="panel" key={agent.id}>
+            <div className="panel-head">
+              <div>
+                <Heading level={2} size="md">
+                  {agent.name || agent.id}
+                </Heading>
+                <p className="muted">{agent.id}</p>
+              </div>
+              <div className="row-actions">
+                <StatusIndicator tone={agent.idle ? 'success' : 'warning'}>
+                  {agent.idle ? 'Idle' : 'Busy'}
+                </StatusIndicator>
+                <Button
+                  type="button"
+                  variant="danger"
+                  onClick={() => void onDeleteAgent(agent)}
+                  disabled={busy}
+                >
+                  Remove
+                </Button>
+              </div>
+            </div>
+            {agent.reason ? <p>Reason · {agent.reason}</p> : <p className="muted">No reason provided.</p>}
+            <p>Warm models {agent.warm.length ? agent.warm.join(', ') : 'None'}</p>
+            {agent.profiles.length === 0 ? (
+              <p className="muted">No profiles configured.</p>
+            ) : (
+              <Table label="Agent profiles" headerTone="muted" verticalAlign="middle">
+                <thead>
+                  <tr>
+                    <th scope="col">Profile</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Operation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {agent.profiles.map((profile) => (
+                    <tr key={profile.id}>
+                      <td>{profile.id}</td>
+                      <td>{profile.model}</td>
+                      <td>{profile.operation}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+        ))}
+      </section>
+    ),
+    jobs: overview && (
+      <section className="stack">
+        <Card className="panel">
+          <Heading level={2} size="md">
+            Filters
+          </Heading>
+          <div className="filters">
+            <TextField
+              label="Search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="ID, application, model"
+            />
+            <Select
+              label="Status"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+            >
+              <option value="all">All</option>
+              {['accepted', 'queued', 'leased', 'running', 'succeeded', 'failed', 'expired', 'cancelled'].map(
+                (status) => (
+                  <option key={status} value={status}>
+                    {statusLabel(status)}
+                  </option>
+                ),
+              )}
+            </Select>
+            <Select
+              label="Model"
+              value={modelFilter}
+              onChange={(event) => setModelFilter(event.target.value)}
+            >
+              <option value="all">All</option>
+              {models.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="Operation"
+              value={operationFilter}
+              onChange={(event) => setOperationFilter(event.target.value)}
+            >
+              <option value="all">All</option>
+              {operations.map((operation) => (
+                <option key={operation} value={operation}>
+                  {operation}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <p className="muted">
+            Showing {filteredJobs.length.toLocaleString('en-US')} of {jobs.length.toLocaleString('en-US')}
+          </p>
+        </Card>
+        <Card className="panel">
+          <Heading level={2} size="md">
+            Jobs
+          </Heading>
+          <JobsTable jobs={filteredJobs} busy={busy} onCancel={onCancel} />
+        </Card>
+      </section>
+    ),
+    tokens: (
+      <section className="stack">
+        <Card className="panel">
+          <Heading level={2} size="md">
+            New token
+          </Heading>
+          <form className="form" onSubmit={(event) => void onCreateToken(event)}>
+            <TextField
+              label="Application"
+              value={appId}
+              onChange={(event) => setAppId(event.target.value)}
+              autoComplete="off"
+            />
+            <CheckboxGroup
+              name="scopes"
+              label="Scopes"
+              value={scopes}
+              onValueChange={setScopes}
+              minColumnWidth="14rem"
+              options={TOKEN_SCOPES.map((scope) => ({
+                value: scope.id,
+                label: scope.label,
+                description: scope.id,
+              }))}
+            />
+            <TextField
+              label="Models"
+              value={modelsText}
+              onChange={(event) => setModelsText(event.target.value)}
+              placeholder="Comma-separated model IDs"
+            />
+            <TextField
+              label="Inboxes"
+              value={inboxesText}
+              onChange={(event) => setInboxesText(event.target.value)}
+              placeholder="Comma-separated names"
+            />
+            <Button type="submit" variant="primary" disabled={busy}>
+              Create token
+            </Button>
+          </form>
+        </Card>
+        <Card className="panel">
+          <Heading level={2} size="md">
+            Issued tokens
+          </Heading>
+          {tokensError ? <Alert tone="danger">{tokensError}</Alert> : null}
+          {tokens === null && !tokensError ? <p className="muted">Loading tokens…</p> : null}
+          {tokens && tokens.length === 0 ? <p className="muted">No tokens yet.</p> : null}
+          {tokens && tokens.length > 0 ? (
+            <Table label="Issued tokens" headerTone="muted" verticalAlign="middle">
+              <thead>
+                <tr>
+                  <th scope="col">ID</th>
+                  <th scope="col">Application</th>
+                  <th scope="col">Scopes</th>
+                  <th scope="col">Models</th>
+                  <th scope="col">Inboxes</th>
+                  <th scope="col"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {tokens.map((token) => (
+                  <tr key={token.id}>
+                    <td>{token.id}</td>
+                    <td>{token.app_id}</td>
+                    <td>{token.scopes.join(', ') || '—'}</td>
+                    <td>{token.models.join(', ') || '—'}</td>
+                    <td>{token.inboxes.join(', ') || '—'}</td>
+                    <td>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        onClick={() => void onDeleteToken(token)}
+                        disabled={busy}
+                      >
+                        Revoke
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          ) : null}
+        </Card>
+      </section>
+    ),
+    invitations: (
+      <section className="stack">
+        <Card className="panel">
+          <Heading level={2} size="md">
+            Agent invitation
+          </Heading>
+          <p>Create a single-use invitation. The code appears once and your browser will not save it.</p>
+          <Button type="button" variant="primary" onClick={() => void onCreateInvitation()} disabled={busy}>
+            Create invitation
+          </Button>
+        </Card>
+      </section>
+    ),
   }
 
   return (
     <div className="app">
       <header className="topbar">
-        <div>
-          <p className="eyebrow">cfbrouter</p>
-          <h1>Admin</h1>
-        </div>
+        <Heading level={1} size="xl">
+          cfbrouter
+        </Heading>
         <div className="topbar-meta">
-          <span className={stale ? 'pill pill-warn' : 'pill pill-ok'}>
+          <StatusIndicator tone={stale ? 'warning' : 'success'}>
             {overview ? (stale ? 'Out of date' : 'Up to date') : 'Loading'}
-          </span>
+          </StatusIndicator>
           <span className="muted">
             {lastOk ? `Updated at ${formatClock(lastOk)}` : 'Waiting for the first update'}
           </span>
+          <ThemeToggle />
           <Button type="button" variant="secondary" onClick={() => void refreshVisible()} disabled={busy}>
             Refresh
           </Button>
@@ -254,312 +575,56 @@ export function App() {
         </div>
       </header>
 
-      <nav className="tabs" aria-label="Sections">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={tab === item.id ? 'tab tab-active' : 'tab'}
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
-
-      {error ? <div className="banner banner-error">{error}</div> : null}
+      {error ? <Alert tone="danger">{error}</Alert> : null}
       {stale && overview ? (
-        <div className="banner banner-warn">The last refresh failed or the overview is more than 15 seconds old.</div>
+        <Alert tone="warning">The last refresh failed or the overview is more than 15 seconds old.</Alert>
       ) : null}
 
       {!overview && !error ? <p className="muted">Loading overview…</p> : null}
 
-      {tab === 'overview' && overview ? (
-        <section className="stack">
-          <div className="cards">
-            <StatCard label="Queued" value={stats.queued} />
-            <StatCard label="Running" value={stats.running} />
-            <StatCard label="Succeeded" value={stats.succeeded} />
-            <StatCard label="Failed" value={stats.failed} />
-            <StatCard label="Expired" value={stats.expired} />
-            <StatCard label="Cancelled" value={stats.cancelled} />
-            <StatCard label="Direct requests" value={stats.direct} />
-            <StatCard label="Failed direct requests" value={stats.direct_failed} />
-          </div>
-
-          <div className="grid-2">
-            <article className="panel">
-              <h2>Analytics</h2>
-              <dl className="metrics">
-                <div>
-                  <dt>Active and queued jobs</dt>
-                  <dd>{queueLoad.toLocaleString('en-US')}</dd>
-                </div>
-                <div>
-                  <dt>Finished jobs</dt>
-                  <dd>{finished.toLocaleString('en-US')}</dd>
-                </div>
-                <div>
-                  <dt>Success rate</dt>
-                  <dd>{successRate === null ? '—' : formatPercent(successRate)}</dd>
-                </div>
-                <div>
-                  <dt>Failure rate</dt>
-                  <dd>{failRate === null ? '—' : formatPercent(failRate)}</dd>
-                </div>
-                <div>
-                  <dt>Direct request failure rate</dt>
-                  <dd>{directFailRate === null ? '—' : formatPercent(directFailRate)}</dd>
-                </div>
-                <div>
-                  <dt>Idle agents</dt>
-                  <dd>
-                    {idleAgents.toLocaleString('en-US')} of {agents.length.toLocaleString('en-US')}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Jobs in this sample</dt>
-                  <dd>{jobs.length.toLocaleString('en-US')}</dd>
-                </div>
-              </dl>
-            </article>
-            <article className="panel">
-              <h2>Status breakdown</h2>
-              <StatusGraph stats={stats} />
-            </article>
-          </div>
-
-          <div className="grid-3">
-            <CountList title="Jobs by status" rows={jobsByStatus} mapLabel={statusLabel} />
-            <CountList title="Jobs by model" rows={jobsByModel} />
-            <CountList title="Jobs by operation" rows={jobsByOperation} />
-          </div>
-
-          <article className="panel">
-            <h2>Recent jobs</h2>
-            <JobsTable jobs={jobs.slice(0, 8)} busy={busy} onCancel={onCancel} />
-          </article>
-        </section>
-      ) : null}
-
-      {tab === 'agents' && overview ? (
-        <section className="stack">
-          {agents.length === 0 ? <p className="muted">No agents connected.</p> : null}
-          {agents.map((agent) => (
-            <article className="panel" key={agent.id}>
-              <div className="panel-head">
-                <div>
-                  <h2>{agent.name || agent.id}</h2>
-                  <p className="muted">{agent.id}</p>
-                </div>
-                <div className="row-actions">
-                  <span className={agent.idle ? 'pill pill-ok' : 'pill pill-warn'}>
-                    {agent.idle ? 'Idle' : 'Busy'}
-                  </span>
-                  <Button type="button" variant="danger" onClick={() => void onDeleteAgent(agent)} disabled={busy}>
-                    Remove
-                  </Button>
-                </div>
-              </div>
-              {agent.reason ? <p>Reason · {agent.reason}</p> : <p className="muted">No reason provided.</p>}
-              <p>
-                Warm models{' '}
-                {agent.warm.length ? agent.warm.join(', ') : 'None'}
-              </p>
-              {agent.profiles.length === 0 ? (
-                <p className="muted">No profiles configured.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Profile</th>
-                        <th>Model</th>
-                        <th>Operation</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {agent.profiles.map((profile) => (
-                        <tr key={profile.id}>
-                          <td>{profile.id}</td>
-                          <td>{profile.model}</td>
-                          <td>{profile.operation}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </article>
-          ))}
-        </section>
-      ) : null}
-
-      {tab === 'jobs' && overview ? (
-        <section className="stack">
-          <article className="panel">
-            <h2>Filters</h2>
-            <div className="filters">
-              <label>
-                Search
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID, application, model" />
-              </label>
-              <label>
-                Status
-                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                  <option value="all">All</option>
-                  {['accepted', 'queued', 'leased', 'running', 'succeeded', 'failed', 'expired', 'cancelled'].map((status) => (
-                    <option key={status} value={status}>
-                      {statusLabel(status)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Model
-                <select value={modelFilter} onChange={(event) => setModelFilter(event.target.value)}>
-                  <option value="all">All</option>
-                  {models.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Operation
-                <select value={operationFilter} onChange={(event) => setOperationFilter(event.target.value)}>
-                  <option value="all">All</option>
-                  {operations.map((operation) => (
-                    <option key={operation} value={operation}>
-                      {operation}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <p className="muted">
-              Showing {filteredJobs.length.toLocaleString('en-US')} of {jobs.length.toLocaleString('en-US')}
-            </p>
-          </article>
-          <article className="panel">
-            <h2>Jobs</h2>
-            <JobsTable jobs={filteredJobs} busy={busy} onCancel={onCancel} />
-          </article>
-        </section>
-      ) : null}
-
-      {tab === 'tokens' ? (
-        <section className="stack">
-          <article className="panel">
-            <h2>New token</h2>
-            <form className="form" onSubmit={(event) => void onCreateToken(event)}>
-              <label>
-                Application
-                <input value={appId} onChange={(event) => setAppId(event.target.value)} autoComplete="off" />
-              </label>
-              <fieldset>
-                <legend>Scopes</legend>
-                <div className="checks">
-                  {TOKEN_SCOPES.map((scope) => (
-                    <label key={scope.id} className="check">
-                      <input
-                        type="checkbox"
-                        checked={scopes.includes(scope.id)}
-                        onChange={() => toggleScope(scope.id)}
-                      />
-                      <span>
-                        {scope.label} <code>{scope.id}</code>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <label>
-                Models
-                <input
-                  value={modelsText}
-                  onChange={(event) => setModelsText(event.target.value)}
-                  placeholder="Comma-separated model IDs"
-                />
-              </label>
-              <label>
-                Inboxes
-                <input
-                  value={inboxesText}
-                  onChange={(event) => setInboxesText(event.target.value)}
-                  placeholder="Comma-separated names"
-                />
-              </label>
-              <Button type="submit" variant="primary" disabled={busy}>
-                Create token
+      <Tabs
+        label="Sections"
+        value={tab}
+        onValueChange={(value) => setTab(value as TabId)}
+        items={TABS.map((item) => ({ ...item, content: item.id === tab ? sections[tab] : null }))}
+      />
+      {confirmation && (
+        <Dialog
+          open
+          title={confirmation.title}
+          onOpenChange={(open) => {
+            if (!open) setConfirmation(null)
+          }}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setConfirmation(null)}>
+                Go back
               </Button>
-            </form>
-          </article>
-          <article className="panel">
-            <h2>Issued tokens</h2>
-            {tokensError ? <p className="error-text">{tokensError}</p> : null}
-            {tokens === null && !tokensError ? <p className="muted">Loading tokens…</p> : null}
-            {tokens && tokens.length === 0 ? <p className="muted">No tokens yet.</p> : null}
-            {tokens && tokens.length > 0 ? (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>ID</th>
-                      <th>Application</th>
-                      <th>Scopes</th>
-                      <th>Models</th>
-                      <th>Inboxes</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tokens.map((token) => (
-                      <tr key={token.id}>
-                        <td>{token.id}</td>
-                        <td>{token.app_id}</td>
-                        <td>{token.scopes.join(', ') || '—'}</td>
-                        <td>{token.models.join(', ') || '—'}</td>
-                        <td>{token.inboxes.join(', ') || '—'}</td>
-                        <td>
-                          <Button type="button" variant="danger" onClick={() => void onDeleteToken(token)} disabled={busy}>
-                            Revoke
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-          </article>
-        </section>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConfirmation(null)
+                  void runAction(confirmation.run)
+                }}
+              >
+                {confirmation.label}
+              </Button>
+            </>
+          }
+        />
+      )}
+      {secret ? (
+        <SecretOnce title={secret.title} value={secret.value} onClose={() => setSecret(null)} />
       ) : null}
-
-      {tab === 'invitations' ? (
-        <section className="stack">
-          <article className="panel">
-            <h2>Agent invitation</h2>
-            <p>Create a single-use invitation. The code appears once and your browser will not save it.</p>
-            <Button type="button" variant="primary" onClick={() => void onCreateInvitation()} disabled={busy}>
-              Create invitation
-            </Button>
-          </article>
-        </section>
-      ) : null}
-
-      {secret ? <SecretOnce title={secret.title} value={secret.value} onClose={() => setSecret(null)} /> : null}
     </div>
   )
 }
 
 function StatCard({ label, value }: { label: string; value: number }) {
   return (
-    <article className="card">
-      <p className="muted">{label}</p>
-      <strong>{value.toLocaleString('en-US')}</strong>
-    </article>
+    <Card padding="md">
+      <Stat label={label} value={value.toLocaleString('en-US')} />
+    </Card>
   )
 }
 
@@ -573,8 +638,10 @@ function CountList({
   mapLabel?: (value: string) => string
 }) {
   return (
-    <article className="panel">
-      <h2>{title}</h2>
+    <Card className="panel">
+      <Heading level={2} size="md">
+        {title}
+      </Heading>
       {rows.length === 0 ? (
         <p className="muted">No data for these jobs.</p>
       ) : (
@@ -587,61 +654,51 @@ function CountList({
           ))}
         </ul>
       )}
-    </article>
+    </Card>
   )
 }
 
-function JobsTable({
-  jobs,
-  busy,
-  onCancel,
-}: {
-  jobs: Job[]
-  busy: boolean
-  onCancel: (job: Job) => Promise<void>
-}) {
+function JobsTable({ jobs, busy, onCancel }: { jobs: Job[]; busy: boolean; onCancel: (job: Job) => void }) {
   if (jobs.length === 0) return <p className="muted">No jobs found.</p>
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Application</th>
-            <th>Status</th>
-            <th>Model</th>
-            <th>Operation</th>
-            <th>Submitted</th>
-            <th>Attempts</th>
-            <th></th>
+    <Table label="Jobs" headerTone="muted" verticalAlign="middle">
+      <thead>
+        <tr>
+          <th scope="col">Job</th>
+          <th scope="col">Application</th>
+          <th scope="col">Status</th>
+          <th scope="col">Model</th>
+          <th scope="col">Operation</th>
+          <th scope="col">Submitted</th>
+          <th scope="col">Attempts</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {jobs.map((job) => (
+          <tr key={JSON.stringify([job.app_id, job.id])}>
+            <td>{job.id}</td>
+            <td>{job.app_id}</td>
+            <td>
+              <Badge tone={JOB_TONES[job.status]}>{statusLabel(job.status)}</Badge>
+            </td>
+            <td>{job.model}</td>
+            <td>{job.operation}</td>
+            <td>{formatTime(job.accepted_at)}</td>
+            <td>{job.attempts}</td>
+            <td>
+              {CANCELLABLE.has(job.status) ? (
+                <Button type="button" variant="secondary" onClick={() => void onCancel(job)} disabled={busy}>
+                  Cancel
+                </Button>
+              ) : (
+                '—'
+              )}
+            </td>
           </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <tr key={JSON.stringify([job.app_id, job.id])}>
-              <td>{job.id}</td>
-              <td>{job.app_id}</td>
-              <td>
-                <span className={`status status-${job.status}`}>{statusLabel(job.status)}</span>
-              </td>
-              <td>{job.model}</td>
-              <td>{job.operation}</td>
-              <td>{formatTime(job.accepted_at)}</td>
-              <td>{job.attempts}</td>
-              <td>
-                {CANCELLABLE.has(job.status) ? (
-                  <Button type="button" variant="secondary" onClick={() => void onCancel(job)} disabled={busy}>
-                    Cancel
-                  </Button>
-                ) : (
-                  '—'
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        ))}
+      </tbody>
+    </Table>
   )
 }
 

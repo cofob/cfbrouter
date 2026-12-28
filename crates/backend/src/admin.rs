@@ -30,6 +30,14 @@ async fn asset(OriginalUri(uri): OriginalUri) -> Api<Response> {
     } else {
         "index.html"
     };
+    embedded_asset(name)
+}
+
+pub(crate) async fn auth_asset(OriginalUri(uri): OriginalUri) -> Api<Response> {
+    embedded_asset(uri.path().trim_start_matches('/'))
+}
+
+fn embedded_asset(name: &str) -> Api<Response> {
     let resource = Assets::get(name).ok_or_else(Error::missing)?;
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     Ok((

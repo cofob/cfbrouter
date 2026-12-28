@@ -226,6 +226,10 @@ def admin_login(url):
         page = admin.get("/auth/login")
         if LOCAL:
             assert 'name="password"' in page.text
+            assert "/auth/design.css" in page.text
+            assert ".cf-button" in admin.get("/auth/design.css").raise_for_status().text
+            assert admin.get("/auth/fonts/Manrope.woff2").content.startswith(b"wOF2")
+            assert admin.get("/admin/index.html").status_code == 401
             assert (
                 admin.post("/auth/login", data={"password": PASSWORD}).status_code
                 == 403

@@ -42,8 +42,29 @@ pub(super) async fn login_page(State(auth): State<Auth>, headers: HeaderMap) -> 
     if auth.admin_session(&headers).await.ok().flatten().is_some() {
         return Redirect::to("/admin/").into_response();
     }
-    let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>cfbrouter login</title><style>body{font:16px system-ui;max-width:28rem;margin:10vh auto;padding:1rem;background:#111;color:#eee}input,button{box-sizing:border-box;width:100%;padding:.8rem;margin:.5rem 0}button{cursor:pointer}</style><h1>cfbrouter</h1><form method=\"post\" action=\"/auth/login\"><label>Password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required autofocus></label><button>Sign in</button></form></html>";
-    response_no_store(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response())
+    page(
+        "cfbrouter",
+        r#"<form method="post" action="/auth/login">
+        <label class="cf-field">Password
+        <input class="cf-input" type="password" name="password" autocomplete="current-password" required autofocus></label>
+        <button class="cf-button">Sign in</button>
+    </form>"#,
+    )
+}
+
+pub(super) fn page(title: &str, body: &str) -> Response {
+    let html = format!(
+        r#"<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><link rel="stylesheet" href="/auth/design.css">
+<style>
+body {{ max-width: 30rem; margin: 10vh auto; padding: var(--cf-space-4) }}
+main, form {{ display: grid; gap: var(--cf-space-4) }}
+</style></head>
+<body><main class="cf-card"><h1 class="cf-heading">{title}</h1>{body}</main></body></html>"#
+    );
+    response_no_store(axum::response::Html(html).into_response())
 }
 
 pub(super) async fn login(

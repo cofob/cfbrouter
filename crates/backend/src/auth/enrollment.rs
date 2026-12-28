@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Form, Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -265,7 +265,10 @@ pub(super) async fn local_device_approve(
     }
     .await;
     let _ = auth.delete_record(&lock_key).await;
-    match result { Ok(()) => response_no_store((StatusCode::OK, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Agent connected</title><main style=\"font:18px system-ui;max-width:32rem;margin:15vh auto;padding:1rem\"><h1>Agent connected</h1><p>You can close this page.</p></main>").into_response()), Err(_) => api_error(StatusCode::GONE, "device approval expired or already used") }
+    match result {
+        Ok(()) => super::password::page("Agent connected", "<p>You can close this page.</p>"),
+        Err(_) => api_error(StatusCode::GONE, "device approval expired or already used"),
+    }
 }
 
 async fn lookup_local_code(auth: &Auth, code: &str) -> Option<String> {
@@ -299,13 +302,17 @@ fn local_user_code() -> Result<String> {
         .collect())
 }
 fn local_device_form(code: &str) -> Response {
-    let action = format!(
-        "<label>Device code<input name=\"user_code\" value=\"{code}\" autocomplete=\"off\" required></label>"
+    let body = format!(
+        r#"<p>Compare the device code shown on the agent before approval.</p>
+    <form method="post" action="/auth/device">
+        <label class="cf-field">Device code
+        <input class="cf-input" name="user_code" value="{code}" autocomplete="off" required></label>
+        <label class="cf-field">Administrator password
+        <input class="cf-input" type="password" name="password" autocomplete="current-password" required autofocus></label>
+        <button class="cf-button">Approve this device</button>
+    </form>"#
     );
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Approve cfbrouter agent</title><style>body{{font:16px system-ui;max-width:28rem;margin:10vh auto;padding:1rem;background:#111;color:#eee}}input,button{{box-sizing:border-box;width:100%;padding:.8rem;margin:.5rem 0}}button{{cursor:pointer}}</style><h1>Approve agent</h1><p>Compare the device code shown on the agent before approval.</p><form method=\"post\" action=\"/auth/device\">{action}<label>Administrator password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required autofocus></label><button>Approve this device</button></form></html>"
-    );
-    response_no_store(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response())
+    super::password::page("Approve agent", &body)
 }
 
 enum StartDeviceError {

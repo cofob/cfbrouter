@@ -37,12 +37,12 @@ impl Panel {
                         "cfbrouter {tag} is available. Download, verify and install it now?\n\nThe app will close and stop the local agent."
                     );
                     let commands = self.commands.clone();
+                    self.available = Some(tag.clone());
                     std::thread::spawn(move || {
                         if confirm(&prompt) {
-                            let _ = commands.send(Command::Install);
+                            let _ = commands.send(Command::Install(tag));
                         }
                     });
-                    self.available = Some(tag);
                 }
                 Event::Current => {
                     self.available = None;
@@ -89,11 +89,12 @@ impl Panel {
             );
         if let Some(tag) = &self.available {
             let install = self.commands.clone();
+            let tag = tag.clone();
             group = group.child(
                 Button::new("install", format!("Install {tag} and close cfbrouter"))
                     .disabled(self.installing)
                     .on_click(move |_, _, _| {
-                        let _ = install.send(Command::Install);
+                        let _ = install.send(Command::Install(tag.clone()));
                     }),
             );
         }

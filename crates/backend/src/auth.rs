@@ -681,10 +681,13 @@ pub fn routes(auth: Auth) -> Router {
         .route("/v1/agent/enrollment", post(enrollment::start))
         .route("/v1/agent/enrollment/poll", post(enrollment::poll));
     if auth.inner.local_password_hash.is_some() {
-        auth_routes = auth_routes.route(
-            "/auth/login",
-            get(password::login_page).post(password::login),
-        );
+        auth_routes = auth_routes
+            .route("/auth/design.css", get(crate::admin::auth_asset))
+            .route("/auth/fonts/Manrope.woff2", get(crate::admin::auth_asset))
+            .route(
+                "/auth/login",
+                get(password::login_page).post(password::login),
+            );
         auth_routes = auth_routes.route(
             "/auth/device",
             get(enrollment::local_device_page).post(enrollment::local_device_approve),
