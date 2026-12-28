@@ -35,8 +35,15 @@ function Install-Msi([string]$Path) {
 }
 
 function Get-Registration {
-    Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' |
-        Where-Object { $_.DisplayName -eq 'cfbrouter' }
+    # Ask Windows Installer directly. A per-user MSI may have no HKCU Uninstall key.
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $upgradeCode = '{9C46F8C0-1D1D-4D64-87E6-206F8A8B5D9A}'
+    $products = $installer.GetType().InvokeMember(
+        'RelatedProducts', 'GetProperty', $null, $installer, @($upgradeCode))
+    foreach ($code in $products) {
+        Write-Host "Registered cfbrouter product $code"
+        $code
+    }
 }
 
 Install-Msi 'upgrade-fixture/*.msi'
@@ -45,7 +52,7 @@ if ($previous.Count -ne 1) { throw 'Expected a single MSI installation before up
 Install-Msi 'dist/*.msi'
 try {
     $current = @(Get-Registration)
-    if ($current.Count -ne 1 -or $current[0].PSChildName -eq $previous[0].PSChildName) {
+    if ($current.Count -ne 1 -or $current[0] -eq $previous[0]) {
         throw 'Upgrade did not replace the previous MSI registration'
     }
     & $agent settings --json | ConvertFrom-Json | Out-Null

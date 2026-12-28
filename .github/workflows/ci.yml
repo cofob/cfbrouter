@@ -161,9 +161,15 @@ jobs:
         with:
           path: desktop/target/release/cfbrouter-desktop*
           key: gpui-v2-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+      - if: runner.os == 'Windows'
+        id: agent
+        uses: actions/cache/restore@v5
+        with:
+          path: target/release/cfbrouter-agent.exe
+          key: agent-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Linux' && steps.desktop.outputs.cache-hit != 'true'
         uses: ./.github/actions/desktop-deps
-      - if: runner.os == 'Windows' || steps.desktop.outputs.cache-hit != 'true'
+      - if: steps.desktop.outputs.cache-hit != 'true' || (runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true')
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: native-${{ matrix.platform }}
@@ -175,6 +181,7 @@ jobs:
       - if: steps.desktop.outputs.cache-hit != 'true'
         run: cargo clippy --release --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
       - if: steps.desktop.outputs.cache-hit != 'true'
+        shell: bash
         run: |
           cargo test --release --manifest-path desktop/Cargo.toml --locked
           cargo build --release --manifest-path desktop/Cargo.toml --locked
@@ -183,10 +190,16 @@ jobs:
         with:
           path: desktop/target/release/cfbrouter-desktop*
           key: ${{ steps.desktop.outputs.cache-primary-key }}
-      - if: runner.os == 'Windows'
-        run: cargo test --locked -p cfbrouter-agent --release
-      - if: runner.os == 'Windows'
-        run: cargo build --release --locked -p cfbrouter-agent
+      - if: runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo test --locked -p cfbrouter-agent --release
+          cargo build --release --locked -p cfbrouter-agent
+      - if: runner.os == 'Windows' && steps.agent.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: target/release/cfbrouter-agent.exe
+          key: ${{ steps.agent.outputs.cache-primary-key }}
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
