@@ -21,7 +21,7 @@ async def check_adapters(client, job, port):
     async with QueuedPydanticAI(
         "chat", client, reply_to="other", result_timeout=15
     ) as adapter:
-        assert (await Agent(adapter.model).run("Привет")).output == "ok"
+        assert (await Agent(adapter.model).run("Hello")).output == "ok"
 
     for _ in range(50):
         try:

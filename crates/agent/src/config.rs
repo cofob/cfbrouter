@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub server_url: Option<String>,
@@ -36,7 +36,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum IdlePolicy {
     #[default]
@@ -44,7 +44,7 @@ pub enum IdlePolicy {
     Dedicated,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProfileConfig {
     pub id: String,
@@ -112,6 +112,19 @@ impl Config {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
         }
+    }
+
+    pub fn save(&self, path: Option<PathBuf>) -> Result<()> {
+        self.validate()?;
+        let path = path
+            .or_else(default_config_path)
+            .context("no config directory available; use --config")?;
+        let contents = toml::to_string_pretty(self)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::storage::atomic_write(&path, contents.as_bytes(), 0o600)
+            .with_context(|| format!("could not write {}", path.display()))
     }
 
     pub fn validate(&self) -> Result<()> {

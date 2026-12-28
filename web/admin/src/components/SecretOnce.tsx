@@ -17,7 +17,7 @@ export function SecretOnce({ title, value, onClose }: SecretOnceProps) {
       setCopied(true)
       setCopyError('')
     } catch {
-      setCopyError('Не удалось скопировать. Выделите значение вручную.')
+      setCopyError('Could not copy. Select the value and copy it manually.')
     }
   }
 
@@ -31,15 +31,15 @@ export function SecretOnce({ title, value, onClose }: SecretOnceProps) {
         onClick={(event) => event.stopPropagation()}
       >
         <h2 id="secret-title">{title}</h2>
-        <p className="warn">Значение показывается один раз. Сохраните его сейчас: повторно сервер его не отдаст.</p>
+        <p className="warn">Save this value now. You will only see it once.</p>
         <pre className="secret">{value}</pre>
         {copyError ? <p className="error-text">{copyError}</p> : null}
         <div className="row-actions">
           <Button type="button" variant="primary" onClick={() => void copy()}>
-            {copied ? 'Скопировано' : 'Скопировать'}
+            {copied ? 'Copied' : 'Copy'}
           </Button>
           <Button type="button" variant="secondary" onClick={onClose}>
-            Закрыть
+            Close
           </Button>
         </div>
       </div>

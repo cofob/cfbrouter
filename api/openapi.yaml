@@ -2,15 +2,15 @@ openapi: 3.1.0
 info:
   title: cfbrouter client API
   version: 1.0.0-draft
-  description: Проект контракта. Укажите адрес своей установки. Для всех операций нужен токен приложения.
+  description: Draft API. Use the URL of your deployment. All operations require an application token.
 security:
   - bearer: []
 paths:
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
-      summary: Прямой вызов чата на свободном ПК
-      description: 'Требуется inference:direct. При stream=true ответ передаётся по SSE до `data: [DONE]`. В очередь не ставится.'
+      summary: Run a chat completion on an available PC
+      description: 'Requires inference:direct. With stream=true the server sends SSE events until `data: [DONE]`. This request bypasses the queue.'
       requestBody:
         required: true
         content:
@@ -18,7 +18,7 @@ paths:
             schema: {$ref: '#/components/schemas/Chat'}
       responses:
         '200':
-          description: Ответ модели или поток событий
+          description: Model response or event stream
           content:
             application/json:
               schema: {type: object, required: [id, choices]}
@@ -30,8 +30,8 @@ paths:
   /v1/embeddings:
     post:
       operationId: createEmbeddings
-      summary: Прямой вызов embeddings на свободном ПК
-      description: Требуется inference:direct. Ответ только в JSON, без очереди.
+      summary: Generate embeddings on an available PC
+      description: Requires inference:direct. This request bypasses the queue and returns JSON only.
       requestBody:
         required: true
         content:
@@ -39,7 +39,7 @@ paths:
             schema: {$ref: '#/components/schemas/Embeddings'}
       responses:
         '200':
-          description: Векторы в порядке входных элементов
+          description: Vectors in input order
           content:
             application/json:
               schema:
@@ -64,11 +64,11 @@ paths:
   /v1/models:
     get:
       operationId: models
-      summary: Модели приложения и их доступность
-      description: Требуется models:read.
+      summary: List models accessible to the application and their availability
+      description: Requires models:read.
       responses:
         '200':
-          description: Список моделей
+          description: Model list
           content:
             application/json:
               schema:
@@ -83,8 +83,8 @@ paths:
   /v1/jobs:
     post:
       operationId: submit
-      summary: Поставить задание в очередь
-      description: Требуется jobs:submit. При сетевом повторе сохраните конверт и точные байты payload.
+      summary: Queue a job
+      description: Requires jobs:submit. On network retries, reuse the original envelope and the exact payload bytes.
       requestBody:
         required: true
         content:
@@ -94,7 +94,7 @@ paths:
         '202': {$ref: '#/components/responses/Status'}
         '200': {$ref: '#/components/responses/Status'}
         '409':
-          description: ID уже использован для другого запроса
+          description: A different request already uses this ID
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -103,8 +103,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get:
       operationId: status
-      summary: Получить состояние задания
-      description: Требуется jobs:read.
+      summary: Get the status of a job
+      description: Requires jobs:read.
       responses:
         '200': {$ref: '#/components/responses/Status'}
         default: {$ref: '#/components/responses/Error'}
@@ -112,12 +112,12 @@ paths:
     parameters: [{$ref: '#/components/parameters/Id'}]
     get:
       operationId: result
-      summary: Прочитать итог без подтверждения inbox
-      description: Требуется jobs:read. Пока результата нет, сервер возвращает 202.
+      summary: Read a result without acknowledging its inbox delivery
+      description: Requires jobs:read. The server returns 202 while the result is pending.
       parameters: [{$ref: '#/components/parameters/Wait'}]
       responses:
         '200':
-          description: Сохранённый итог, включая истечение срока или отмену
+          description: Stored result, including expiration or cancellation
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Result'}
@@ -127,8 +127,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/Id'}]
     post:
       operationId: cancel
-      summary: Отменить задание или вернуть ранее зафиксированный статус
-      description: Требуется jobs:cancel.
+      summary: Cancel a job or return its existing final status
+      description: Requires jobs:cancel.
       responses:
         '200': {$ref: '#/components/responses/Status'}
         default: {$ref: '#/components/responses/Error'}
@@ -136,12 +136,12 @@ paths:
     parameters: [{$ref: '#/components/parameters/Inbox'}]
     post:
       operationId: receive
-      summary: Зарезервировать событие для обработки
-      description: Требуется inbox:receive.
+      summary: Reserve an inbox event for processing
+      description: Requires inbox:receive.
       parameters: [{$ref: '#/components/parameters/Wait'}]
       responses:
         '200':
-          description: До указанного срока событие закреплено за получателем
+          description: The recipient has exclusive access to the event until ack_before
           content:
             application/json:
               schema:
@@ -151,14 +151,14 @@ paths:
                   delivery_id: {type: string}
                   ack_before: {type: string, format: date-time}
                   result: {$ref: '#/components/schemas/Result'}
-        '204': {description: Нет доступных событий}
+        '204': {description: No events available}
         default: {$ref: '#/components/responses/Error'}
   /v1/inboxes/{name}/ack:
     parameters: [{$ref: '#/components/parameters/Inbox'}]
     post:
       operationId: ack
-      summary: Подтвердить конкретную выдачу
-      description: Требуется inbox:ack. Повтор успешного подтверждения допустим.
+      summary: Acknowledge a delivery
+      description: Requires inbox:ack. You can repeat a successful acknowledgment.
       requestBody:
         required: true
         content:
@@ -169,9 +169,9 @@ paths:
               properties:
                 delivery_id: {type: string}
       responses:
-        '204': {description: Подтверждено}
+        '204': {description: Delivery acknowledged}
         '409':
-          description: Выдача устарела
+          description: The delivery has expired
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -196,26 +196,26 @@ components:
     Wait:
       name: wait
       in: query
-      description: Максимальное ожидание в секундах для одного HTTP-запроса
+      description: Maximum wait in seconds for a single HTTP request
       schema: {type: integer, minimum: 0, maximum: 25, default: 0}
   responses:
     Status:
-      description: Текущее состояние задания
+      description: Current job status
       content:
         application/json:
           schema: {$ref: '#/components/schemas/JobStatus'}
     Error:
-      description: Ошибка HTTP-запроса
+      description: HTTP request error
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     Unavailable:
-      description: Нет свободного совместимого ПК (no_available_agent)
+      description: No compatible PC is available (no_available_agent)
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
     StartupTimeout:
-      description: Истёк срок запуска движка (engine_start_timeout)
+      description: The engine did not start in time (engine_start_timeout)
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}

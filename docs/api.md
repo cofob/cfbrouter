@@ -1,17 +1,17 @@
-# Публичный API cfbrouter
+# cfbrouter Python API
 
-Контракт прототипа v1 для Python 3.10+. [Спецификация HTTP API](../api/openapi.yaml) описывает запросы, ответы и ошибки. Пакеты и сервер ещё не выпущены.
+This guide covers the v1 prototype for Python 3.10 and later. The [HTTP API specification](../api/openapi.yaml) defines requests, responses, and errors. The packages and server are still in development.
 
-| Цель | Интерфейс | Если все ПК заняты |
+| Goal | Client | When all PCs are busy |
 |---|---|---|
-| Оставить задание и вернуться позже | `cfbrouter.AsyncClient` | Задание ждёт до `process_before` |
-| Получить ответ сейчас, в том числе по частям | Стандартный `openai.AsyncOpenAI` с адресом cfbrouter | Сразу HTTP 503. В очередь ничего не попадёт |
+| Submit a job and return later | `cfbrouter.AsyncClient` | The job waits until `process_before` |
+| Get an immediate response or stream | Standard `openai.AsyncOpenAI` client pointed at cfbrouter | The server immediately returns HTTP 503 and skips the queue |
 
-Оба варианта используют токен приложения из админки. Укажите адрес своей установки в `CFBROUTER_URL` без суффикса `/v1`, токен в `CFBROUTER_API_KEY`. У клиента нет встроенного адреса сервера. Для клиентского API не нужна браузерная сессия или учётная запись OIDC.
+Both clients use an application token from the admin console. Set `CFBROUTER_URL` to your deployment URL without the `/v1` suffix and `CFBROUTER_API_KEY` to the token. The client has no default server address. The API works without a browser session or OIDC account.
 
-## Прямой вызов через OpenAI SDK
+## Direct requests with the OpenAI SDK
 
-Нужно право `inference:direct` и доступ к модели. Достаточно пакета `openai`. Если уже установлен `cfbrouter[openai]`, используйте тот же OpenAI SDK. Имена моделей в примере замените на свои.
+The token needs `inference:direct` and access to the requested model. Install `openai` or use the SDK that comes with `cfbrouter[openai]`. Replace the sample model names with your own.
 
 ```python
 import os
@@ -27,7 +27,7 @@ async def run_direct() -> None:
     ) as client:
         stream = await client.chat.completions.create(
             model="local-chat",
-            messages=[{"role": "user", "content": "Что такое prefill?"}],
+            messages=[{"role": "user", "content": "What is prefill?"}],
             stream=True,
         )
         async for chunk in stream:
@@ -36,56 +36,56 @@ async def run_direct() -> None:
 
         vectors = await client.embeddings.create(
             model="local-embed",
-            input=["первый документ", "второй документ"],
+            input=["first document", "second document"],
             encoding_format="float",
         )
         print(len(vectors.data))
 ```
 
-Без `stream=True` чат вернёт полный ответ JSON. Для embeddings доступен только полный ответ. Каждый вызов независимо проверяет наличие свободного ПК с нужным профилем. В примере отключены автоматические повторы SDK, чтобы приложение само решило, что делать при отказе.
+Without `stream=True`, chat returns a complete JSON response. Embeddings always return a complete response. Each call checks independently for a free PC with a matching profile. The example disables SDK retries so your application can decide how to handle failures.
 
-- `503 no_available_agent` означает, что нет свободного совместимого ПК. Сервер не будит спящие ПК. Для отложенного выполнения приложение может явно отправить новое задание через `submit`.
-- `504 engine_start_timeout` означает, что свободный ПК найден, но движок не успел запуститься.
-- До начала потока ошибки приходят как HTTP-ответ с объектом `error`. При обрыве потока частичный текст нельзя считать завершённым ответом. Сервер не возобновляет генерацию автоматически.
+- `503 no_available_agent` means no compatible PC is free. The server leaves sleeping PCs asleep. To defer the work, explicitly queue a new job with `submit`.
+- `504 engine_start_timeout` means a PC was available, but its engine took too long to start.
+- Before streaming starts, the server reports errors in an HTTP response with an `error` object. If a stream breaks, treat any partial text as incomplete. The server cannot resume generation automatically.
 
-## Клиент очереди
+## Queue client
 
 ```python
 from cfbrouter import AsyncClient, Delivery, Job, JobStatus, Model, Result
 ```
 
-`AsyncClient(*, base_url: str | None = None, api_key: str | None = None)` берёт отсутствующие параметры из переменных окружения. Явные аргументы имеют приоритет. Если адрес или токен не заданы, возникает `ConfigurationError` до сетевого запроса. Используйте `async with` или вызовите `await client.aclose()`.
+`AsyncClient(*, base_url: str | None = None, api_key: str | None = None)` reads missing parameters from the environment. Explicit arguments take precedence. If the URL or token is missing, the client raises `ConfigurationError` before making a network request. Use `async with` or call `await client.aclose()`.
 
-| Метод | Результат | HTTP | Право |
+| Method | Return type | HTTP | Permission |
 |---|---|---|---|
 | `await client.models()` | `list[Model]` | `GET /v1/models` | `models:read` |
 | `await client.submit(job)` | `JobStatus` | `POST /v1/jobs` | `jobs:submit` |
 | `await client.status(request_id)` | `JobStatus` | `GET /v1/jobs/{id}` | `jobs:read` |
 | `await client.result(request_id, timeout=None)` | `Result` | `GET /v1/jobs/{id}/result` | `jobs:read` |
 | `await client.cancel(request_id)` | `JobStatus` | `POST /v1/jobs/{id}/cancel` | `jobs:cancel` |
-| `await client.receive(inbox, wait=25)` | `Delivery` или `None` | `POST /v1/inboxes/{name}/receive` | `inbox:receive` |
-| `client.subscribe(inbox)` | `AsyncIterator[Delivery]` | Повторяет `receive` | `inbox:receive` |
+| `await client.receive(inbox, wait=25)` | `Delivery` or `None` | `POST /v1/inboxes/{name}/receive` | `inbox:receive` |
+| `client.subscribe(inbox)` | `AsyncIterator[Delivery]` | Repeated calls to `receive` | `inbox:receive` |
 | `await delivery.ack()` | `None` | `POST /v1/inboxes/{name}/ack` | `inbox:ack` |
 
-### Типы и правила
+### Types and behavior
 
-- `Model` содержит `id`, `operations` и `available`. Доступность может измениться между чтением и вызовом.
-- `Job` содержит `request_id` и `thread_id` типа UUIDv4, `operation` (`chat.completions` или `embeddings`), JSON-объект `payload`, `process_before` типа `datetime` с часовым поясом и строку `reply_to`. Отложенные задания не поддерживают стриминг.
-- `submit` возвращает состояние принятого задания. Повтор с тем же ID и неизменным конвертом возвращает уже существующее состояние. При изменении запроса под тем же ID возникает `ConflictError`.
-- `JobStatus` содержит `request_id`, `status`, `accepted_at`, `process_before`, `attempts` и необязательную `reason`. В работе возможны `accepted`, `queued`, `leased`, `running`. Отмена возвращает фактическое состояние, включая ранее наступивший успех.
-- `Result` содержит ID запроса и треда, операцию, `finished_at`, `expires_at` и статус. При `succeeded` поле `response` содержит исходный JSON. При `failed`, `expired` или `cancelled` подробности доступны в `error`.
-- `result` повторяет ожидание при HTTP 202. Параметр `timeout` задаёт общий предел в секундах. При его истечении возникает `TimeoutError`, задание остаётся на сервере. `None` разрешает ждать до получения итога или ошибки API.
-- `receive` ждёт от 0 до 25 секунд. HTTP 204 означает отсутствие события. `Delivery` содержит `delivery_id`, `ack_before`, `result` и свойство `request_id` из результата. Подтверждайте событие после сохранения итога. Чтение по ID и выход из итератора не отправляют ACK.
+- `Model` contains `id`, `operations`, and `available`. Availability may change before you make a request.
+- `Job` takes UUIDv4 values for `request_id` and `thread_id`, an `operation` of `chat.completions` or `embeddings`, a JSON object in `payload`, a timezone-aware `datetime` for `process_before`, and a string in `reply_to`. Queued jobs do not support streaming.
+- `submit` returns the status of the accepted job. Resubmitting the same ID with an unchanged envelope returns the existing status. Changing the request while reusing its ID raises `ConflictError`.
+- `JobStatus` contains `request_id`, `status`, `accepted_at`, `process_before`, `attempts`, and an optional `reason`. Nonterminal states are `accepted`, `queued`, `leased`, and `running`. Cancellation returns the actual state, including success if the job already completed.
+- `Result` contains the request and thread IDs, operation, `finished_at`, `expires_at`, and status. For `succeeded`, `response` holds the original JSON. For `failed`, `expired`, or `cancelled`, see `error` for details.
+- `result` keeps polling on HTTP 202. The `timeout` parameter limits the total wait in seconds. When it expires, the client raises `TimeoutError` and the job stays on the server. With `None`, the client waits for a final result or API error.
+- `receive` waits for 0 to 25 seconds. HTTP 204 means no event is available. `Delivery` contains `delivery_id`, `ack_before`, `result`, and a `request_id` property taken from the result. Acknowledge the delivery after saving the result. Reading by ID or leaving the iterator keeps the delivery unacknowledged.
 
-Запрос и нестриминговый ответ ограничены 4 МиБ каждый. Дедлайн должен наступить в течение 7 суток. Готовый результат доступен 7 суток. Срок резервирования доставки равен 60 секундам. После него неподтверждённое сообщение можно получить снова. Сохраняйте итог идемпотентно по ID запроса перед ACK.
+Each request and each non-streaming response can be up to 4 MiB. The deadline must fall within seven days. The server retains completed results for seven days and reserves each inbox delivery for 60 seconds. An unacknowledged event becomes available again after that interval. Save each result idempotently by request ID before acknowledging it.
 
-### Ошибки и адаптеры
+### Errors and adapters
 
-Исключения пакета экспортируются из `cfbrouter.errors`. Базовый тип — `CFBRouterError`. Для ошибок HTTP используем `APIError` с полями `status_code`, `code` и `message`. Подтипы — `AuthenticationError` (401), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400, 413, 422), `RateLimitError` (429) и `ServerError` (5xx). Ошибки подключения представлены `TransportError`. Статус завершённого задания в `Result` отделён от ошибок обращения к API.
+`cfbrouter.errors` exports exceptions derived from `CFBRouterError`. HTTP errors use `APIError` with `status_code`, `code`, and `message`. Subclasses include `AuthenticationError` (401), `PermissionDeniedError` (403), `NotFoundError` (404), `ConflictError` (409), `ValidationError` (400, 413, 422), `RateLimitError` (429), and `ServerError` (5xx). Connection failures raise `TransportError`. The final job status in `Result` is independent of errors calling the API.
 
-Дополнительные модули `cfbrouter.adapters.openai` и `cfbrouter.adapters.pydantic_ai` позволяют отправить запрос через очередь и асинхронно дождаться полного ответа. Для устойчивого к перезапуску сценария используйте `cfbrouter.adapters.temporal` либо храните ID задания в приложении.
+The optional `cfbrouter.adapters.openai` and `cfbrouter.adapters.pydantic_ai` modules queue requests and wait asynchronously for complete responses. To resume after a restart, use `cfbrouter.adapters.temporal` or store the job ID in your application.
 
-Для вызова через очередь передайте существующий клиент и разрешённое имя inbox. По умолчанию адаптеры используют `openai` и `pydantic-ai` соответственно.
+Pass an existing client and the name of an inbox your token can access. The adapters default to `openai` and `pydantic-ai` respectively.
 
 ```python
 from cfbrouter import AsyncClient
@@ -98,12 +98,12 @@ async def run() -> None:
     async with AsyncClient() as client:
         async with create_async_openai(client, reply_to="summaries") as queued:
             reply = await queued.chat.completions.create(
-                model="local-chat", messages=[{"role": "user", "content": "Привет"}]
+                model="local-chat", messages=[{"role": "user", "content": "Hello"}]
             )
             print(reply.choices[0].message.content)
         async with QueuedPydanticAI("local-chat", client, reply_to="summaries") as adapter:
-            result = await Agent(adapter.model).run("Привет")
+            result = await Agent(adapter.model).run("Hello")
             print(result.output)
 ```
 
-[Пример Temporal Worker](../examples/temporal/README.md) · [Пример постановки и чтения результата](usage.md#отправить-задание-и-забрать-результат) · [Развёртывание](deployment.md)
+[Temporal Worker example](../examples/temporal/README.md) · [Submit a job and retrieve the result](usage.md#submit-a-job-and-retrieve-the-result) · [Deployment](deployment.md)

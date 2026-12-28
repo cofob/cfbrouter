@@ -1,9 +1,29 @@
 # cfbrouter
 
-Асинхронный инференс на свободных ПК. Приложение отправляет задачу и может завершиться. Агент запускает локальную модель во время простоя. Ответ можно забрать позже по ID или из именованного inbox.
+Use your gaming PC for LLM jobs while you’re away. Queue work from a Python app, close it, and pick up the results later. When your PC is idle, cfbrouter starts your local model and works through the queue. When you come back, it stops taking jobs and frees the GPU.
 
-Для интерактивного чата со стримингом и embeddings есть OpenAI-совместимый API. Если свободного ПК нет, он сразу возвращает HTTP 503.
+![cfbrouter dashboard showing queued jobs, completed requests and available agents](docs/dashboard.png)
 
-Сервер — один Rust-бинарник со встроенной админкой. По умолчанию достаточно SQLite и пароля в TOML. Можно подключить Redis с RabbitMQ, OIDC и Nginx. Агент работает с локальным OpenAI-совместимым движком. Клиент — Python 3.10+.
+## Quick start
 
-[Быстрый старт](docs/deployment.md#быстрый-старт) · [Сборка и сквозной тест](docs/development.md) · [Использование](docs/usage.md) · [Python API](docs/api.md) · [Развёртывание](docs/deployment.md) · [План](PLAN.md)
+Try it on one Linux PC with a local OpenAI-compatible inference engine. [Download the server and desktop agent](https://github.com/cofob/cfbrouter/releases) and put the server binary on your PATH.
+
+In a new directory, run the following commands. Enter an admin password when prompted (at least 12 characters).
+
+```bash
+umask 077
+hash=$(cfbrouter hash-password)
+cat > config.toml <<EOF
+[server]
+listen = "127.0.0.1:8080"
+public_url = "http://127.0.0.1:8080"
+[admin]
+password_hash = "$hash"
+EOF
+cfbrouter --config config.toml serve
+```
+
+1. Open the desktop app, [add your model](docs/usage.md#connect-a-pc) and connect to `http://127.0.0.1:8080`.
+2. Sign in to the [dashboard](http://127.0.0.1:8080/admin/), create an application token and [submit your first job](docs/usage.md#submit-a-job-and-retrieve-the-result).
+
+To queue jobs while your PC is off, [run the server on an always-on host](docs/deployment.md) and connect the desktop app over HTTPS.

@@ -129,7 +129,16 @@ impl Paths {
 
     pub fn read_status(&self, agent_id: Option<String>) -> Result<AgentStatus> {
         match fs::read(&self.status) {
-            Ok(data) => serde_json::from_slice(&data).context("agent status file is invalid"),
+            Ok(data) => {
+                let status: AgentStatus =
+                    serde_json::from_slice(&data).context("agent status file is invalid")?;
+                // A stopped daemon may have written this before logout or re-enrollment.
+                if status.agent_id == agent_id {
+                    Ok(status)
+                } else {
+                    Ok(AgentStatus::stopped(agent_id))
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(AgentStatus::stopped(agent_id))
             }
@@ -167,7 +176,7 @@ impl Paths {
     }
 }
 
-fn atomic_write(path: &Path, contents: &[u8], unix_mode: u32) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, contents: &[u8], unix_mode: u32) -> Result<()> {
     #[cfg(not(unix))]
     let _ = unix_mode;
     let temp_path = path.with_extension(format!("tmp-{}", std::process::id()));

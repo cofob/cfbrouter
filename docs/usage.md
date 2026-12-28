@@ -1,44 +1,48 @@
-# Использование cfbrouter
+# Use cfbrouter
 
-До публикации первого выпуска используйте [инструкцию по сборке](development.md).
+To run from source, follow the [build instructions](development.md).
 
-## Подключить ПК
+## Connect a PC
 
-1. Установите рядом `cfbrouter-agent` и `cfbrouter-desktop`. Для сервера без GUI и установки по SSH есть [отдельная инструкция](deployment.md#агент-без-графического-интерфейса).
-2. Скопируйте [пример профиля](../crates/agent/config.example.toml) в `~/.config/cfbrouter/agent.toml` на Linux или `%APPDATA%\cfbrouter\agent.toml` на Windows. Для рабочего ПК установите `idle_policy = "user"`. Удалите строку `server_url`, если хотите указать адрес в окне. При наличии строки адрес должен совпадать с адресом регистрации.
-3. Укажите модель, исполняемый файл движка и аргументы. Для embeddings добавьте второй блок `[[profiles]]` с другим ID, операцией `embeddings` и `streaming = false`. Задайте одинаковую `resource_group` для профилей, которые делят одну GPU. Для первой карты NVIDIA используйте `gpu-0`. Агент читает нагрузку через `nvidia-smi`.
-4. Запустите cfbrouter, укажите адрес сервера и нажмите «Подключить». Отсканируйте QR телефоном или откройте ссылку на ПК. Сверьте код на экранах и подтвердите вход паролем администратора или через OIDC.
-5. Если агент должен запускаться при входе в систему, включите автозапуск. После изменения TOML перезапустите агент.
+1. Install `cfbrouter-agent` and `cfbrouter-desktop` in the same directory. For a server without a desktop or for installation over SSH, see [Headless agent](deployment.md#headless-agent).
+2. Open cfbrouter and choose **Settings**. Enter the server URL. Keep the `user` idle policy on a workstation. Adjust the idle time, CPU and GPU limits, sampling window, and minimum free memory as needed.
+3. Under **Profiles**, choose **Add profile**. Enter a unique ID, model name, operation, resource group, engine URL, and executable. Supply arguments as a JSON array, such as `["serve","local-chat","--host","127.0.0.1","--port","8000"]` for `vllm`. Use a JSON object for environment variables. If the engine requires a bearer token, supply the path to its token file. See the [example profile](../crates/agent/config.example.toml).
+4. For chat, use `chat.completions`. For embeddings, add another profile with a different ID, set its operation to `embeddings`, and disable streaming. Give profiles that share a GPU the same resource group. Use `gpu-0` for the first NVIDIA card. The agent reads GPU load through `nvidia-smi`. Choose **Save settings**.
+5. Connect from the dashboard. Scan the QR code on your phone or open the link on your PC. Compare the codes on both screens and approve enrollment with the admin password or OIDC. If you have an invitation, supply the path to the single-use invitation file instead. Enable autostart if you want the app to run when you sign in.
 
-По умолчанию агент ждёт 15 минут без ввода и низкой нагрузки. В Linux ему нужны данные о простое от logind или `xprintidle` в X11. Если их нет, рабочая станция остаётся недоступной для инференса. Модель запускается под запрос и остаётся в памяти 5 минут после завершения. При возврате пользователя активный запрос получает до 30 секунд на завершение.
+You can reopen **Settings** from the app or tray after enrollment. The agent uses `~/.config/cfbrouter/agent.toml` on Linux or `%APPDATA%\cfbrouter\agent.toml` on Windows by default. If you edit TOML manually, restart the agent. Keep the server URL consistent with the registration. See [Headless agent](deployment.md#headless-agent) for URL precedence and CLI controls.
 
-Для обычной паузы выберите «Пауза». Чтобы сразу прервать запрос и освободить GPU, выберите «Остановить сейчас» в трее или окне. Для возврата к работе нажмите «Продолжить».
+By default, the agent waits for 15 minutes without user input and for low system load. Linux needs idle time data from logind or `xprintidle` under X11. Without that data a workstation stays unavailable for inference. A request starts the model, which stays loaded for five minutes after the last request. When you return to your PC, the active request gets up to 30 seconds to finish.
 
-## Подключить приложение
+Choose **Pause** to stop accepting work. To interrupt a request and free the GPU immediately, choose **Stop now** from the tray or app. Choose **Resume** to accept work again.
 
-В админке откройте «Токены». Задайте ID приложения, разрешите ему модель и inbox, например `local-chat` и `summaries`. Выпустите токен с правами на отправку и чтение заданий. Для подписки добавьте получение и подтверждение событий inbox. Полный токен показывается один раз.
+On Windows, choose **Check for updates** to check GitHub Releases. Automatic daily checks are optional. Stable builds offer newer stable releases. Release candidates can also offer newer candidates. The app asks before installing an update and verifies the MSI against its release attestation.
 
-Передайте приложению адрес сервера через `CFBROUTER_URL`, токен через `CFBROUTER_API_KEY`. Храните токен в менеджере секретов. При ротации создайте новый токен для того же приложения и отзовите предыдущий после переключения клиента.
+## Connect an application
 
-## Установить клиент для Python 3.10+
+Open **Tokens** in the admin console. Set the application ID and grant access to a model and an inbox, such as `local-chat` and `summaries`. Issue a token with `jobs:submit` and `jobs:read`. For subscriptions, add `inbox:receive` and `inbox:ack`. The console displays the full token only once.
 
-Для установки из исходников используйте `uv add /path/to/cfbrouter/python/cfbrouter`. После первого выпуска на PyPI выберите нужный вариант одного пакета `cfbrouter`.
+Set `CFBROUTER_URL` to the server URL and `CFBROUTER_API_KEY` to the token. Store the token in a secret manager. To rotate it, issue another token for the same application, switch the client to the new token, then revoke the old one.
 
-| Для чего | Команда |
+## Install the SDK for Python 3.10 or later
+
+To install from source, use `uv add /path/to/cfbrouter/python/cfbrouter`. Once the package is on PyPI, choose the installation that fits your application.
+
+| Use case | Command |
 |---|---|
-| Отправка заданий и чтение результатов | `uv add cfbrouter` |
+| Submit jobs and read results | `uv add cfbrouter` |
 | OpenAI SDK | `uv add 'cfbrouter[openai]'` |
 | Pydantic AI | `uv add 'cfbrouter[pydantic-ai]'` |
 | Temporal | `uv add 'cfbrouter[temporal]'` |
-| Все адаптеры | `uv add 'cfbrouter[openai,pydantic-ai,temporal]'` |
+| All adapters | `uv add 'cfbrouter[openai,pydantic-ai,temporal]'` |
 
-## Получить ответ сразу
+## Request an immediate response
 
-Для [прямого вызова через OpenAI SDK](api.md#прямой-вызов-через-openai-sdk) выдайте токену право `inference:direct`. Стриминг доступен только для чата. Если включённого свободного ПК нет, сервер вернёт 503. Для работы, которая может подождать, используйте очередь.
+For [direct requests with the OpenAI SDK](api.md#direct-requests-with-the-openai-sdk), grant the token `inference:direct`. Only chat supports streaming. If no compatible PC is free, the server returns HTTP 503. Queue the job if it can wait.
 
-## Отправить задание и забрать результат
+## Submit a job and retrieve the result
 
-Пример для асинхронного приложения использует базовую установку. Клиент читает токен из `CFBROUTER_API_KEY`.
+This asynchronous example uses the core SDK. The client reads its token from `CFBROUTER_API_KEY`.
 
 ```python
 import os
@@ -57,7 +61,7 @@ def make_job() -> Job:
         reply_to="summaries",
         payload={
             "model": "local-chat",
-            "messages": [{"role": "user", "content": "Что такое prefill?"}],
+            "messages": [{"role": "user", "content": "What is prefill?"}],
         },
     )
 
@@ -73,25 +77,25 @@ async def read_result(request_id: UUID) -> Result:
         return await client.result(request_id, timeout=60)
 ```
 
-Сохраните задание из `make_job()` до вызова `await submit(job)`. При сетевой ошибке повторите отправку того же задания. Позже вызовите `await read_result(request_id)` из любого процесса этого приложения. Истечение 60 секунд ожидания не отменяет задание. Если backend не получил готовый ответ за восемь часов, итогом будет `expired`.
+Save the job returned by `make_job()` before calling `await submit(job)`. Retry the same job after a network error. Later, call `await read_result(request_id)` from any process belonging to the application. The 60-second timeout ends the wait and leaves the job on the server. If the server has no complete response after eight hours, the job expires with status `expired`.
 
-Для следующего хода чата оставьте прежний `thread_id`, создайте новый `request_id` и передайте полную историю. Для embeddings используйте `operation="embeddings"` и payload вида `{"model":"local-embed","input":["текст"]}`.
+For the next chat turn, reuse `thread_id`, generate a new `request_id`, and send the full conversation history. For embeddings, use `operation="embeddings"` and a payload such as `{"model":"local-embed","input":["some text"]}`.
 
-Для обработки потока ответов используйте `client.subscribe("summaries")`. Сохраняйте итог один раз по ID запроса и только потом вызывайте `await delivery.ack()`. Чтение по ID оставляет событие в inbox.
+To process results as they arrive, use `client.subscribe("summaries")`. Save each result once by request ID before calling `await delivery.ack()`. Reading a result by ID leaves its event in the inbox.
 
-## Вызвать модель из Temporal
+## Call a model from Temporal
 
-Для сценария «разобрать документ → проверить ответ → добавить в индекс» каждый вызов модели можно оформить как дочерний Workflow. Если ПК занят до вечера, Temporal сохранит состояние сценария. После завершения генерации следующий шаг приложения заберёт ответ по ID.
+In a pipeline that parses a document, validates the response, and adds it to an index, each model call can run as a child Workflow. Temporal keeps the pipeline state while the PC is busy. Once generation finishes, the next step can fetch the result by ID.
 
-1. Подключите вариант SDK с дополнительной зависимостью `temporal`. В админке выделите приложению inbox `temporal` и разрешите отправку, чтение, отмену, получение событий и ACK.
-2. В процессе Temporal Worker зарегистрируйте `InferenceWorkflow` и его Activity. Запустите подписчик inbox с тем же `app_id` и namespace Temporal. Токен SDK передайте процессу через хранилище секретов.
-3. Сохраните исходные данные в приложении. В родительский Workflow передайте ссылку на неизменяемые данные. Для каждого вызова модели задайте ID, тред и абсолютный срок. Запустите дочерний Workflow и дождитесь его статуса.
-4. При успехе прочитайте результат в следующей Activity и сохраните его по ID до истечения срока хранения. При `expired` родитель решает, нужен ли новый запрос с новым дедлайном.
+1. Install the SDK with the `temporal` extra. In the admin console, assign the application a `temporal` inbox and grant permission to submit, read, and cancel jobs and to receive and acknowledge inbox deliveries.
+2. Register `InferenceWorkflow` and its Activities in the Temporal Worker. Run the inbox subscriber with the same `app_id` and Temporal namespace. Supply the SDK token through a secret manager.
+3. Store the input in the application and pass a reference to the immutable data to the parent Workflow. Give each model call a request ID, a thread ID, and an absolute deadline. Start the child Workflow and wait for its status.
+4. On success, read the result in the next Activity and save it by ID before the retention period ends. If the status is `expired`, the parent decides whether to submit a new request with a new deadline.
 
-Подписчик передаёт в Temporal только ID готового задания. Если он временно недоступен, Workflow проверит статус по таймеру. Не вызывайте сетевые методы SDK непосредственно из кода Workflow. [Схема обработки сигналов и повторов](../PLAN.md#temporal-и-другие-оркестраторы).
+The subscriber signals Temporal with only the completed job ID. If the subscriber is temporarily unavailable, a timer triggers a status check. Run SDK network calls in Activities, outside Workflow code. See the [Temporal Worker example](../examples/temporal/README.md).
 
-## Если задание ждёт
+## Troubleshoot a waiting job
 
-Проверьте статус ПК в трее и срок задания в админке. По умолчанию агенту нужны 15 минут без ввода и низкая нагрузка. В состоянии паузы компьютер не получает заданий. Если хост доступен, проверьте точное имя модели, операцию и свободную память GPU.
+Check the PC status in the desktop app and the job deadline in the admin console. By default, the agent needs 15 minutes of inactivity and low load. A paused PC cannot accept jobs. If the host is available, check the exact model name, operation, and free GPU memory.
 
-[Публичный API Python](api.md) · [Развёртывание сервера](deployment.md) · [Контракт и примеры JSON](../PLAN.md)
+[Python API](api.md) · [Server deployment](deployment.md) · [OpenAPI](../api/openapi.yaml)

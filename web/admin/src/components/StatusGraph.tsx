@@ -1,14 +1,14 @@
 import type { Stats } from '../types'
 
 const ROWS: Array<{ key: keyof Stats; label: string; tone: string }> = [
-  { key: 'queued', label: 'В очереди', tone: 'queued' },
-  { key: 'running', label: 'Выполняется', tone: 'running' },
-  { key: 'succeeded', label: 'Успешно', tone: 'succeeded' },
-  { key: 'failed', label: 'Ошибка', tone: 'failed' },
-  { key: 'expired', label: 'Истекло', tone: 'expired' },
-  { key: 'cancelled', label: 'Отменено', tone: 'cancelled' },
-  { key: 'direct', label: 'Прямые вызовы', tone: 'direct' },
-  { key: 'direct_failed', label: 'Ошибки прямых', tone: 'failed' },
+  { key: 'queued', label: 'Queued', tone: 'queued' },
+  { key: 'running', label: 'Running', tone: 'running' },
+  { key: 'succeeded', label: 'Succeeded', tone: 'succeeded' },
+  { key: 'failed', label: 'Failed', tone: 'failed' },
+  { key: 'expired', label: 'Expired', tone: 'expired' },
+  { key: 'cancelled', label: 'Cancelled', tone: 'cancelled' },
+  { key: 'direct', label: 'Direct requests', tone: 'direct' },
+  { key: 'direct_failed', label: 'Failed direct requests', tone: 'failed' },
 ]
 
 export function StatusGraph({ stats }: { stats: Stats }) {
@@ -16,7 +16,7 @@ export function StatusGraph({ stats }: { stats: Stats }) {
   const total = ROWS.slice(0, 6).reduce((sum, row) => sum + stats[row.key], 0)
 
   return (
-    <div className="graph" role="img" aria-label="Распределение статусов">
+    <div className="graph" role="img" aria-label="Requests by status">
       {ROWS.map((row) => {
         const value = stats[row.key]
         const width = `${(value / max) * 100}%`
@@ -26,12 +26,12 @@ export function StatusGraph({ stats }: { stats: Stats }) {
             <div className="graph-track">
               <div className={`graph-fill tone-${row.tone}`} style={{ width }} />
             </div>
-            <span className="graph-value">{value.toLocaleString('ru-RU')}</span>
+            <span className="graph-value">{value.toLocaleString('en-US')}</span>
           </div>
         )
       })}
       <p className="muted graph-note">
-        Сумма статусов задач: {total.toLocaleString('ru-RU')}. Значения взяты из текущей сводки сервера.
+        Total jobs · {total.toLocaleString('en-US')}. Counts come from the latest server overview.
       </p>
     </div>
   )

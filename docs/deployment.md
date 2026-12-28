@@ -1,10 +1,10 @@
-# Развёртывание cfbrouter
+# Deploy cfbrouter
 
-## Быстрый старт
+## Quick start
 
-Серверу достаточно бинарника `cfbrouter`, файла TOML и каталога для данных. Внутри бинарника уже есть SQLite и админка. GPU нужна только агенту.
+The server needs the `cfbrouter` binary, a TOML file, and a data directory. The binary includes SQLite and the admin console. Only agents that run GPU workloads need a GPU.
 
-Для локальной установки в Bash перейдите в каталог, в котором хотите хранить данные. Поместите бинарник в PATH и выполните
+For a local installation, put the binary on your `PATH`. In Bash, change to the directory where you want to keep the data and run these commands.
 
 ```bash
 umask 077
@@ -21,75 +21,79 @@ cfbrouter --config config.toml check
 cfbrouter --config config.toml serve
 ```
 
-Откройте [админку](http://127.0.0.1:8080/admin/). Команда `hash-password` читает строку из stdin и возвращает хэш Argon2id со случайной солью. Для статичного пароля в открытом виде укажите `password` вместо `password_hash`. В [локальном примере](../deploy/local.example.toml) пароль пустой. До настройки сервер вход не разрешит.
+Open the [admin console](http://127.0.0.1:8080/admin/). The `hash-password` command reads a line from standard input and returns an Argon2id hash with a random salt. To store a plain-text password, use the `password` field in place of `password_hash`. The [local example](../deploy/local.example.toml) leaves the hash empty. Set it before signing in.
 
-По умолчанию сервер создаёт `cfbrouter.sqlite3` в рабочем каталоге. В этой базе находятся задания, результаты, учётные данные, ключ подписи и подтверждения доставки. При необходимости задайте абсолютный путь через `[storage]` и `sqlite_path`. Каталог должен существовать и быть доступен для записи. При работе через systemd каталог данных — `/var/lib/cfbrouter`. Для Docker подключите постоянный том в этот путь. Для резервного копирования используйте SQLite backup или остановите сервер перед копированием базы вместе с файлами WAL. Запускайте один экземпляр backend.
+By default, the server creates `cfbrouter.sqlite3` in its working directory. This database holds jobs, results, credentials, the signing key, and delivery acknowledgments. To choose another location, set `sqlite_path` to an absolute path under `[storage]`. The directory must exist and be writable. The systemd service uses `/var/lib/cfbrouter`. Mount a persistent volume there for Docker. To back up the database, use SQLite's backup facility or stop the server before copying the database and its WAL files. Run one server instance.
 
-HTTP доступен для локального теста на loopback. Для подключения других ПК настройте HTTPS с поддержкой WebSocket и задайте внешний адрес в `public_url`. При регистрации агент показывает QR и код. Откройте ссылку, сверьте код и введите пароль на странице сервера. Для автоматической установки используйте одноразовое приглашение.
+Use HTTP on loopback for local testing. To connect other PCs, configure HTTPS with WebSocket support and set `public_url` to the external URL. When the desktop app shows a QR code and a device code, open the link, compare the codes, and enter your password on the server's page. Use a single-use invitation for unattended installation.
 
-## Дополнительные сервисы
+## Optional services
 
-Хранилище, способ входа и прокси настраиваются отдельно. Для перехода на внешнюю очередь задайте вместе Redis и RabbitMQ без `sqlite_path`. Автоматического переноса данных между режимами нет. Для OIDC замените `[admin]` секциями `[oidc]`. Настройка Nginx с `auth_request` по желанию добавляет проверку сессии на прокси. Backend проверяет сессию самостоятельно.
+You can configure storage, sign-in, and proxying independently. To use an external queue, configure both Redis and RabbitMQ and omit `sqlite_path`. Switching storage modes requires a manual data migration. For OIDC, replace `[admin]` with the `[oidc]` sections. Nginx can verify sessions at the proxy with `auth_request`. The server also verifies sessions itself.
 
-Установите `target/release/cfbrouter` в `/usr/bin/cfbrouter` или скорректируйте путь в [примере systemd](../deploy/cfbrouter.service). Скопируйте [пример TOML](../deploy/config.example.toml) в `/etc/cfbrouter/config.toml`. Замените демонстрационные адреса, имена клиентов, параметры ролей и пути к секретам. Сервис не подставляет адреса внешних систем по умолчанию.
+Install `target/release/cfbrouter` as `/usr/bin/cfbrouter` or adjust the executable path in the [sample systemd unit](../deploy/cfbrouter.service). Copy the [sample TOML](../deploy/config.example.toml) to `/etc/cfbrouter/config.toml`. Replace the sample URLs, client IDs, roles, and secret file paths. The service has no default addresses for external systems.
 
-1. Задайте `server.public_url` с адресом за Nginx. На одном хосте оставьте `server.listen` на loopback. Для отдельного прокси выберите приватный адрес, доступный только Nginx.
-2. Запишите URI RabbitMQ и Redis в отдельные файлы по путям из `storage`. Нужны права на создание очередей в выделенном vhost и на операции с данными и скриптами Redis. Для Redis предусмотрите постоянный диск, AOF с `appendfsync always`, `noeviction` и резерв памяти под ответы.
-3. В `direct.engine_start_timeout_seconds` задайте время на запуск движка для прямого API. По умолчанию это 60 секунд. Если включённого свободного ПК нет, сервер сразу вернёт 503.
-4. Подготовьте постоянный случайный секрет HMAC длиной от 32 байт для проверки токенов приложений. Ограничьте чтение файлов секретов учётной записью службы. При обновлении сохраните этот ключ.
+1. Set `server.public_url` to the public address served by Nginx. If Nginx runs on the same host, keep `server.listen` on loopback. For a separate proxy, choose a private address accessible only to Nginx.
+2. Store the RabbitMQ and Redis URIs in separate files at the paths specified in `storage`. Grant access to create queues in a dedicated RabbitMQ vhost and to run Redis data operations and scripts. Configure persistent storage for Redis, AOF with `appendfsync always`, and `noeviction`. Reserve enough memory for responses.
+3. Set `direct.engine_start_timeout_seconds` to the time allowed for engine startup on direct requests. The default is 60 seconds. If no PC is available, the server returns HTTP 503 immediately.
+4. Generate a persistent random HMAC key of at least 32 bytes to verify application tokens. Restrict access to secret files to the service account. Preserve the key during upgrades.
 
-## Подключить свой OIDC-провайдер
+## Connect an OIDC provider
 
-Укажите точный `oidc.issuer` своего провайдера. Сервер получает метаданные через OIDC Discovery и проверяет совпадение issuer. Задайте параметры двух клиентов в конфигурации.
+Set `oidc.issuer` to your provider's exact issuer URL. The server reads metadata through OIDC Discovery and verifies the issuer. Configure two clients.
 
-| Клиент | Что включить у провайдера |
+| Client | Provider settings |
 |---|---|
-| `oidc.web` | Authorization Code с PKCE S256. Зарегистрируйте точный redirect URI, например `https://llm.example.org/auth/callback` для `public_url = "https://llm.example.org"` |
-| `oidc.device` | OAuth 2.0 Device Authorization Grant с OIDC для подтверждения ПК по QR или короткому коду |
+| `oidc.web` | Enable the authorization code flow with PKCE S256. Register the exact redirect URI, such as `https://llm.example.org/auth/callback` for `public_url = "https://llm.example.org"`. |
+| `oidc.device` | Enable the OAuth 2.0 Device Authorization Grant with OIDC to approve a PC by QR code or short code. |
 
-В каждом разделе задайте client ID, способ аутентификации, путь к секрету при его использовании и scopes, включая `openid`. Если метаданные не содержат URL Device Authorization Endpoint, задайте его через `oidc.device_authorization_endpoint`. Для входа по QR провайдер должен вернуть в ID token тот же `nonce`, который сервер передал при запросе кода устройства. Если провайдер игнорирует этот параметр, используйте [одноразовое приглашение](#агент-без-графического-интерфейса).
+In each section, set the client ID, authentication method, path to the secret if applicable, and scopes including `openid`. If the provider omits the device authorization endpoint from its metadata, set `oidc.device_authorization_endpoint`. For QR sign-in, the provider must return the `nonce` from the device code request in its ID token. If the provider ignores that parameter, use a [single-use invitation](#headless-agent).
 
-Настройте передачу групп или ролей в ID token обоих клиентов. В `oidc.access.claim_path` укажите путь к списку значений, например `["groups"]` или `["roles", "names"]`. Задайте допустимые значения для `admin` и `enroll`. Первому администратору назначьте соответствующее право у провайдера. Обычная регистрация у провайдера прав в cfbrouter не даёт.
+Configure both clients to receive groups or roles in the ID token. Set `oidc.access.claim_path` to the path to the list of values, such as `["groups"]` or `["roles", "names"]`. Specify accepted values for `admin` and `enroll`. Assign the appropriate role to the first administrator at the provider. Registering with the provider alone grants no cfbrouter permissions.
 
-## Запустить сервер
+## Start the server
 
-От имени пользователя службы проверьте настройки и запустите единственный серверный процесс.
+As the service account, check the configuration and start a single server process.
 
 ```sh
 cfbrouter check --config /etc/cfbrouter/config.toml
 cfbrouter serve --config /etc/cfbrouter/config.toml
 ```
 
-Для постоянной работы поместите команду `serve` с абсолютным путём к исполняемому файлу в `ExecStart` одной службы systemd. Не запускайте одновременно второй экземпляр с теми же данными.
+For persistent operation, set `ExecStart` in one systemd service to run `serve` with the absolute path to the binary. Keep only one instance running against that data.
 
-## Дополнительная проверка в Nginx
+## Optional session checks in Nginx
 
-Подключите [пример конфигурации](../deploy/nginx/cfbrouter.conf) внутри выделенного HTTPS-блока `server`. Nginx завершает TLS и проксирует запросы на адрес из `server.listen`. Публичный доступ к порту backend запрещён.
+Include the [sample configuration](../deploy/nginx/cfbrouter.conf) in a dedicated HTTPS `server` block. Nginx terminates TLS and proxies requests to `server.listen`. Keep the backend port private.
 
-- Для `/admin`, всех вложенных путей и ресурсов SPA, `/api/admin/v1` со всеми вложенными маршрутами и `POST /auth/logout` включите `auth_request /_internal/admin-session`. Маршрут проверки объявите `internal` и передавайте ему cookie без тела запроса.
-- Разрешите `/auth/login` и `/auth/callback`, а также `/auth/device` до входа. Для [клиентского API](../api/openapi.yaml) передавайте Bearer-токен без браузерного редиректа. Разрешите регистрацию устройств и WSS на маршрутах агента. Остальные пути закрыты. [Полная таблица правил](../PLAN.md#обязательная-проверка-в-nginx).
-- Для `/v1/chat/completions` отключите буферизацию ответа через `proxy_buffering off`. Для обоих прямых POST отключите повторы на другом upstream через `proxy_next_upstream off`. Согласуйте таймауты Nginx и приложения с запуском модели, ожиданием первого токена и интервалом между фрагментами SSE.
-- Проверьте конфигурацию через `nginx -t` перед применением.
+- Enable `auth_request /_internal/admin-session` for `/admin` and its subpaths, including static assets, `/api/admin/v1` and its subpaths, and `POST /auth/logout`. Mark the session check route as `internal` and forward the cookie without the request body.
+- Allow access to `/auth/login`, `/auth/callback`, and `/auth/device` before sign-in. For the [client API](../api/openapi.yaml), forward the bearer token without a browser redirect. Allow device enrollment and WSS on agent routes. Deny other paths.
+- Disable response buffering for `/v1/chat/completions` with `proxy_buffering off`. For both direct POST routes, disable retries on another upstream with `proxy_next_upstream off`. Set Nginx and application timeouts to accommodate model startup, time to first token, and the interval between SSE events.
+- Run `nginx -t` before applying changes.
 
-## Проверить установку
+## Verify the installation
 
-Откройте `/admin/` на своём домене в приватном окне. Браузер должен открыть форму пароля или перейти к провайдеру. Запрос к административному API без сессии должен получить 401, вход без роли администратора не должен создавать сессию. Проверьте, что без авторизации сервер не отдаёт и статические файлы SPA.
+Open `/admin/` on your domain in a private browser window. You should see a password prompt or a redirect to your identity provider. Check that the admin API returns HTTP 401 without a session, users without the admin role cannot create an admin session, and unauthenticated requests cannot access the admin console's static files.
 
-Войдите как администратор, создайте тестовое приложение и подключите агент по [руководству пользователя](usage.md). Отправьте запрос при отключённом агенте, затем запустите агент и дождитесь простоя ПК. Проверьте получение результата и появление одного завершённого задания в аналитике.
+Sign in as an administrator, create a test application, and [connect an agent](usage.md). Queue a request with the agent offline, then start the agent and wait for the PC to become idle. Verify that you can retrieve the result and that the console reports one completed job.
 
-## Агент без графического интерфейса
+## Headless agent
 
-На GPU-узле установите `cfbrouter-agent`. В Linux достаточно пакета агента или отдельного бинарника. В Windows используйте `cfbrouter-agent.exe`. Для сервера и рабочих станций используется один протокол. Команды регистрации и запуска выполняйте от одной учётной записи с общим каталогом состояния.
+Install `cfbrouter-agent` on the inference host. On Linux, use the agent package or standalone binary. On Windows, use `cfbrouter-agent.exe`. Headless hosts and workstations use the same protocol. Run enrollment and startup under the same account with the same state directory.
 
-**Первый вход через терминал.** Запустите команду и введите адрес сервера cfbrouter, когда появится приглашение.
+**Interactive enrollment**
+
+Run the following command and enter your cfbrouter server URL when prompted.
 
 ```sh
 cfbrouter-agent login
 ```
 
-Для пропуска ввода адреса используйте `cfbrouter-agent login --server https://llm.example.org`. Откройте ссылку и введите код на другом устройстве. После подтверждения через OIDC агент сохранит привязку. Устанавливать браузер на GPU-узел не требуется.
+To skip the URL prompt, run `cfbrouter-agent login --server https://llm.example.org`. Open the link on another device and enter the code. After approval, the agent saves the registration. The inference host can run without a browser.
 
-**Установка без участия пользователя на узле.** В админке откройте «Приглашения» и создайте одноразовое приглашение. Передайте его узлу как файл секрета. В примере адрес задаётся через переменную окружения.
+**Unattended enrollment**
+
+Create a single-use invitation in the admin console and provide it to the host as a secret file. This example sets the server URL through the environment.
 
 ```sh
 export CFBROUTER_URL=https://llm.example.org
@@ -97,36 +101,38 @@ cfbrouter-agent login --non-interactive --enrollment-file /run/secrets/cfbrouter
 cfbrouter-agent run --headless --non-interactive
 ```
 
-Приглашение действует 10 минут и погашается один раз. После успешной привязки уберите файл из окружения запуска. В systemd или Docker при рестарте выполняйте только `run` с сохранённым состоянием. Токен клиентской библиотеки не даёт прав на подключение ПК.
+The invitation expires after ten minutes and works only once. Remove the file from the runtime environment after enrollment. On subsequent systemd or Docker starts, use only `run` with the saved state. An application token cannot enroll a PC.
 
-Для выделенного GPU-узла задайте адрес и политику простоя в начале TOML. Добавьте хотя бы один профиль с командой запуска модели из [примера](../crates/agent/config.example.toml).
+For a dedicated GPU host, set the server URL and idle policy at the top of the TOML file. Add at least one profile with a command to launch the model, following the [sample configuration](../crates/agent/config.example.toml).
 
 ```toml
 server_url = "https://llm.example.org"
 idle_policy = "dedicated"
 ```
 
-Передайте файл через `--config /etc/cfbrouter/agent.toml` командам `login` и `run`. Приоритет адресов — флаг `--server`, переменная `CFBROUTER_URL`, конфигурация, сохранённая привязка. Без адреса и без терминала команда завершится с ошибкой. Для смены сервера выполните новую привязку.
+Pass `--config /etc/cfbrouter/agent.toml` to both `login` and `run`. The `--server` flag takes precedence over `CFBROUTER_URL`, followed by the configuration file and the saved registration. For non-interactive enrollment, supply a URL explicitly through the flag, environment, or configuration file. Enroll again to switch servers.
 
-В режиме `dedicated` агент может работать без данных о времени последнего ввода. Проверки загрузки CPU, GPU и свободной памяти сохраняются. На обычном ПК оставьте стандартную проверку простоя. Флаг `--headless` сам по себе её не отключает. Для диагностики используйте `cfbrouter-agent status --json`, для немедленной остановки обработки — `cfbrouter-agent stop-now`.
+In `dedicated` mode, the agent can run without user input telemetry. CPU, GPU, and free memory checks still apply. Keep the default idle policy on workstations. The `--headless` flag alone leaves idle checks enabled. Use `cfbrouter-agent status --json` for diagnostics and `cfbrouter-agent stop-now` to interrupt work immediately.
 
-## Дополнительные варианты
+Use `cfbrouter-agent settings --json` to print the current settings, including any environment values in profiles. Keep this output private. To validate a complete JSON configuration from standard input, run `cfbrouter-agent settings --json --check`. Use `--save` in place of `--check` to validate and write it to the TOML file. Restart a running headless agent to apply changes.
 
-Для локальной сборки Docker выполните в корне проекта
+## Docker and Temporal
+
+Build local Docker images from the repository root.
 
 ```sh
 docker build --target backend -t cfbrouter-backend -f deploy/Dockerfile .
 docker build --target agent -t cfbrouter-agent -f deploy/Dockerfile .
 ```
 
-Контейнеры работают с UID и GID 10001. Подключите `/etc/cfbrouter` только для чтения. Агенту нужен постоянный том `/var/lib/cfbrouter`. В базовый образ агента не включены модель и движок. Добавьте их в производный образ или смонтируйте исполняемый файл с его зависимостями. Открывать сокет Docker агенту не требуется.
+Both containers run as UID and GID 10001. Mount `/etc/cfbrouter` read-only. Give the agent a persistent volume at `/var/lib/cfbrouter`. The base agent image ships without a model or engine. Add them to a derived image or mount the executable and its dependencies. The agent runs without access to the Docker socket.
 
-**Docker.** Образ `ghcr.io/cofob/cfbrouter-backend` содержит тот же бинарник. Закрепите digest выпуска, подключите конфигурацию и файлы секретов только для чтения. Задайте адрес прослушивания, доступный Nginx внутри приватной сети контейнеров. Для GPU-узла отдельно предусмотрен `ghcr.io/cofob/cfbrouter-agent`.
+The `ghcr.io/cofob/cfbrouter-backend` image contains the same server binary. Pin the release digest and mount the configuration and secret files read-only. Set a listen address that Nginx can reach on the private container network. Use `ghcr.io/cofob/cfbrouter-agent` on the GPU host.
 
-**Temporal.** Worker и подписчик запускает клиентское приложение. Им нужны HTTPS-доступ к cfbrouter и доступ к выбранному namespace Temporal. Для каждой пары приложения и namespace выделите отдельный inbox. Серверу не нужны дополнительные входящие порты или подключение к Temporal. [Подключение адаптера](usage.md#вызвать-модель-из-temporal).
+The client application runs the Temporal Worker and inbox subscriber. They need HTTPS access to cfbrouter and access to the chosen Temporal namespace. Allocate a separate inbox to each application and namespace pair. The server needs no additional inbound ports or Temporal connection. See [Call a model from Temporal](usage.md#call-a-model-from-temporal).
 
-## Обновление и откат
+## Upgrades and rollback
 
-Сохраните предыдущий бинарник, настройки, секреты и резервные копии внешних хранилищ. Проверьте новую версию командой `check`. Остановите службу, замените исполняемый файл и снова запустите службу. Проверьте подключение агентов и выдачу результатов по прежним ID. Для контейнера замените digest образа.
+Keep the previous binary, configuration, secrets, and storage backups. Validate the new version with `check`. Stop the service, replace the binary, and restart the service. For containers, update the image digest. Verify that agents reconnect and you can retrieve results using existing IDs.
 
-При откате верните совместимые версии программы и конфигурации. После несовместимой миграции восстановите согласованную резервную копию. До открытия доступа проверьте регистрации ПК, права приложений, очередь и неподтверждённые ответы. Если копия старше отзыва ключа или устройства, повторите отзыв.
+To roll back, restore compatible versions of the program and configuration. After an incompatible migration, restore a consistent backup. Before reopening access, check PC registrations, application permissions, the queue, and unacknowledged results. Repeat any key or device revocations made after the backup.

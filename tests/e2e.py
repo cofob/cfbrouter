@@ -29,7 +29,7 @@ NGINX = None if LOCAL else os.getenv("CFBROUTER_TEST_NGINX")
 PASSWORD = secrets.token_urlsafe(24)
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("CFBROUTER_BIN_DIR", ROOT / "target/debug")).resolve()
-CHAT = {"model": "chat", "messages": [{"role": "user", "content": "Привет"}]}
+CHAT = {"model": "chat", "messages": [{"role": "user", "content": "Hello"}]}
 SCOPES = [
     "jobs:submit",
     "jobs:read",
@@ -323,6 +323,30 @@ async def test(stack, root):
     secret = root / "invite"
     secret.write_text(invitation)
     secret.chmod(0o600)
+    settings = [*agent, "settings", "--json"]
+    original = json.loads(run(*settings))
+    assert original["profiles"][0]["command"]
+    bad = {**original, "gpu_limit_percent": 101}
+    rejected = subprocess.run(
+        [*settings, "--save"],
+        input=json.dumps(bad),
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    assert rejected.returncode and "limits" in rejected.stderr
+    changed = {**original, "name": "Test desktop"}
+    for mode in ("--check", "--save"):
+        subprocess.run(
+            [*settings, mode],
+            input=json.dumps(changed),
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        assert json.loads(run(*settings)) == (
+            original if mode == "--check" else changed
+        )
     run(*agent, "login", "--non-interactive", "--enrollment-file", secret)
     assert (
         httpx.post(
@@ -446,7 +470,10 @@ async def test(stack, root):
         assert (await client.status(slow.request_id)).attempts >= 2
         resumed.terminate()
         assert resumed.wait(6) == 0
-        assert not json.loads(run(*agent, "status", "--json"))["running"]
+        status = json.loads(run(*agent, "status", "--json"))
+        assert not status["running"] and status["agent_id"]
+        run(*agent, "logout")
+        assert json.loads(run(*agent, "status", "--json"))["agent_id"] is None
         print(
             "Busy agent, immediate interruption, resume, retry and SIGTERM OK",
             flush=True,

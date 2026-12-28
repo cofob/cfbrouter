@@ -160,7 +160,7 @@ jobs:
         id: desktop
         with:
           path: desktop/target/release/cfbrouter-desktop*
-          key: gpui-v1-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+          key: gpui-v2-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Linux' && steps.desktop.outputs.cache-hit != 'true'
         uses: ./.github/actions/desktop-deps
       - if: runner.os == 'Windows' || steps.desktop.outputs.cache-hit != 'true'
@@ -175,7 +175,9 @@ jobs:
       - if: steps.desktop.outputs.cache-hit != 'true'
         run: cargo clippy --release --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
       - if: steps.desktop.outputs.cache-hit != 'true'
-        run: cargo build --release --manifest-path desktop/Cargo.toml --locked
+        run: |
+          cargo test --release --manifest-path desktop/Cargo.toml --locked
+          cargo build --release --manifest-path desktop/Cargo.toml --locked
       - if: steps.desktop.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
@@ -213,6 +215,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends wixl msitools nsis
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
           packaging/build-windows.sh
+          # Never publish the older installer used to test major upgrades.
+          VERSION=0.0.0-rc.1 DIST_DIR=upgrade-fixture packaging/build-windows.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-fixture
+          path: upgrade-fixture/*.msi
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -230,5 +240,9 @@ jobs:
         with:
           name: windows
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: upgrade-fixture
+          path: upgrade-fixture
       - run: ./packaging/test-windows.ps1
         shell: pwsh

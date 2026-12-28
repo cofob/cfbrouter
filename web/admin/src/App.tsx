@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@cofob2/design-system-react'
 import {
+  ApiError,
   cancelJob,
   createInvitation,
   createToken,
@@ -27,11 +28,11 @@ const REFRESH_MS = 5000
 const STALE_MS = 15000
 
 const TABS: Array<{ id: TabId; label: string }> = [
-  { id: 'overview', label: 'Обзор' },
-  { id: 'agents', label: 'Агенты' },
-  { id: 'jobs', label: 'Задачи' },
-  { id: 'tokens', label: 'Токены' },
-  { id: 'invitations', label: 'Приглашения' },
+  { id: 'overview', label: 'Overview' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'jobs', label: 'Jobs' },
+  { id: 'tokens', label: 'Tokens' },
+  { id: 'invitations', label: 'Invitations' },
 ]
 
 const CANCELLABLE = new Set(['accepted', 'queued', 'leased', 'running'])
@@ -65,8 +66,8 @@ export function App() {
       setLastOk(Date.now())
       setError('')
     } catch (err) {
-      if (err instanceof Error && err.message === 'Требуется вход') return
-      setError(err instanceof Error ? err.message : 'Не удалось обновить сводку')
+      if (err instanceof ApiError && err.status === 401) return
+      setError(err instanceof Error ? err.message : 'Could not refresh the overview')
     }
   }, [])
 
@@ -75,8 +76,8 @@ export function App() {
       setTokens(await fetchTokens())
       setTokensError('')
     } catch (err) {
-      if (err instanceof Error && err.message === 'Требуется вход') return
-      setTokensError(err instanceof Error ? err.message : 'Не удалось загрузить токены')
+      if (err instanceof ApiError && err.status === 401) return
+      setTokensError(err instanceof Error ? err.message : 'Could not load tokens')
     }
   }, [])
 
@@ -144,25 +145,25 @@ export function App() {
       await refreshOverview()
       if (tab === 'tokens') await refreshTokens()
     } catch (err) {
-      if (err instanceof Error && err.message === 'Требуется вход') return
-      setError(err instanceof Error ? err.message : 'Действие не выполнено')
+      if (err instanceof ApiError && err.status === 401) return
+      setError(err instanceof Error ? err.message : 'Action failed')
     } finally {
       setBusy(false)
     }
   }
 
   async function onCancel(job: Job) {
-    if (!window.confirm(`Отменить задачу ${job.id}?`)) return
+    if (!window.confirm(`Cancel job ${job.id}?`)) return
     await runAction(() => cancelJob(job.id, job.app_id))
   }
 
   async function onDeleteAgent(agent: Agent) {
-    if (!window.confirm(`Удалить агента ${agent.name || agent.id}?`)) return
+    if (!window.confirm(`Remove agent ${agent.name || agent.id}?`)) return
     await runAction(() => deleteAgent(agent.id))
   }
 
   async function onDeleteToken(token: TokenRecord) {
-    if (!window.confirm(`Отозвать токен ${token.id}?`)) return
+    if (!window.confirm(`Revoke token ${token.id}?`)) return
     await runAction(async () => {
       await deleteToken(token.id)
       await refreshTokens()
@@ -172,7 +173,7 @@ export function App() {
   async function onCreateInvitation() {
     await runAction(async () => {
       const invitation = await createInvitation()
-      setSecret({ title: 'Приглашение', value: invitation })
+      setSecret({ title: 'Invitation', value: invitation })
     })
   }
 
@@ -180,11 +181,11 @@ export function App() {
     event.preventDefault()
     const nextAppId = appId.trim()
     if (!nextAppId) {
-      setError('Укажите идентификатор приложения')
+      setError('Enter an application ID')
       return
     }
     if (scopes.length === 0) {
-      setError('Выберите хотя бы одну область доступа')
+      setError('Select at least one scope')
       return
     }
     await runAction(async () => {
@@ -194,7 +195,7 @@ export function App() {
         models: splitList(modelsText),
         inboxes: splitList(inboxesText),
       })
-      setSecret({ title: 'Токен доступа', value: token })
+      setSecret({ title: 'Access token', value: token })
       setAppId('')
       setModelsText('')
       setInboxesText('')
@@ -211,7 +212,7 @@ export function App() {
       setTokens(null)
       setSignedOut(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось выйти из аккаунта')
+      setError(err instanceof Error ? err.message : 'Could not sign out')
     } finally {
       setBusy(false)
     }
@@ -220,8 +221,8 @@ export function App() {
   if (signedOut) {
     return (
       <main className="app">
-        <h1>Сеанс cfbrouter завершён</h1>
-        <a href="/auth/login">Войти снова</a>
+        <h1>You have signed out of cfbrouter</h1>
+        <a href="/auth/login">Sign in again</a>
       </main>
     )
   }
@@ -235,25 +236,25 @@ export function App() {
       <header className="topbar">
         <div>
           <p className="eyebrow">cfbrouter</p>
-          <h1>Админка</h1>
+          <h1>Admin</h1>
         </div>
         <div className="topbar-meta">
           <span className={stale ? 'pill pill-warn' : 'pill pill-ok'}>
-            {overview ? (stale ? 'Данные устарели' : 'Данные актуальны') : 'Загрузка'}
+            {overview ? (stale ? 'Out of date' : 'Up to date') : 'Loading'}
           </span>
           <span className="muted">
-            {lastOk ? `Обновлено в ${formatClock(lastOk)}` : 'Ещё не обновлялось'}
+            {lastOk ? `Updated at ${formatClock(lastOk)}` : 'Waiting for the first update'}
           </span>
           <Button type="button" variant="secondary" onClick={() => void refreshVisible()} disabled={busy}>
-            Обновить
+            Refresh
           </Button>
           <Button type="button" variant="secondary" onClick={() => void onLogout()} disabled={busy}>
-            Выйти
+            Sign out
           </Button>
         </div>
       </header>
 
-      <nav className="tabs" aria-label="Разделы">
+      <nav className="tabs" aria-label="Sections">
         {TABS.map((item) => (
           <button
             key={item.id}
@@ -268,74 +269,74 @@ export function App() {
 
       {error ? <div className="banner banner-error">{error}</div> : null}
       {stale && overview ? (
-        <div className="banner banner-warn">Сводка не обновлялась больше 15 секунд или последний запрос завершился ошибкой.</div>
+        <div className="banner banner-warn">The last refresh failed or the overview is more than 15 seconds old.</div>
       ) : null}
 
-      {!overview && !error ? <p className="muted">Загрузка сводки…</p> : null}
+      {!overview && !error ? <p className="muted">Loading overview…</p> : null}
 
       {tab === 'overview' && overview ? (
         <section className="stack">
           <div className="cards">
-            <StatCard label="В очереди" value={stats.queued} />
-            <StatCard label="Выполняется" value={stats.running} />
-            <StatCard label="Успешно" value={stats.succeeded} />
-            <StatCard label="Ошибки" value={stats.failed} />
-            <StatCard label="Истекло" value={stats.expired} />
-            <StatCard label="Отменено" value={stats.cancelled} />
-            <StatCard label="Прямые вызовы" value={stats.direct} />
-            <StatCard label="Ошибки прямых" value={stats.direct_failed} />
+            <StatCard label="Queued" value={stats.queued} />
+            <StatCard label="Running" value={stats.running} />
+            <StatCard label="Succeeded" value={stats.succeeded} />
+            <StatCard label="Failed" value={stats.failed} />
+            <StatCard label="Expired" value={stats.expired} />
+            <StatCard label="Cancelled" value={stats.cancelled} />
+            <StatCard label="Direct requests" value={stats.direct} />
+            <StatCard label="Failed direct requests" value={stats.direct_failed} />
           </div>
 
           <div className="grid-2">
             <article className="panel">
-              <h2>Аналитика</h2>
+              <h2>Analytics</h2>
               <dl className="metrics">
                 <div>
-                  <dt>Нагрузка очереди</dt>
-                  <dd>{queueLoad.toLocaleString('ru-RU')}</dd>
+                  <dt>Active and queued jobs</dt>
+                  <dd>{queueLoad.toLocaleString('en-US')}</dd>
                 </div>
                 <div>
-                  <dt>Завершённые задачи</dt>
-                  <dd>{finished.toLocaleString('ru-RU')}</dd>
+                  <dt>Finished jobs</dt>
+                  <dd>{finished.toLocaleString('en-US')}</dd>
                 </div>
                 <div>
-                  <dt>Доля успешных</dt>
+                  <dt>Success rate</dt>
                   <dd>{successRate === null ? '—' : formatPercent(successRate)}</dd>
                 </div>
                 <div>
-                  <dt>Доля ошибок</dt>
+                  <dt>Failure rate</dt>
                   <dd>{failRate === null ? '—' : formatPercent(failRate)}</dd>
                 </div>
                 <div>
-                  <dt>Доля ошибок прямых вызовов</dt>
+                  <dt>Direct request failure rate</dt>
                   <dd>{directFailRate === null ? '—' : formatPercent(directFailRate)}</dd>
                 </div>
                 <div>
-                  <dt>Свободные агенты</dt>
+                  <dt>Idle agents</dt>
                   <dd>
-                    {idleAgents.toLocaleString('ru-RU')} из {agents.length.toLocaleString('ru-RU')}
+                    {idleAgents.toLocaleString('en-US')} of {agents.length.toLocaleString('en-US')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Задач в текущей выборке</dt>
-                  <dd>{jobs.length.toLocaleString('ru-RU')}</dd>
+                  <dt>Jobs in this sample</dt>
+                  <dd>{jobs.length.toLocaleString('en-US')}</dd>
                 </div>
               </dl>
             </article>
             <article className="panel">
-              <h2>График статусов</h2>
+              <h2>Status breakdown</h2>
               <StatusGraph stats={stats} />
             </article>
           </div>
 
           <div className="grid-3">
-            <CountList title="Задачи по статусам" rows={jobsByStatus} mapLabel={statusLabel} />
-            <CountList title="Задачи по моделям" rows={jobsByModel} />
-            <CountList title="Задачи по операциям" rows={jobsByOperation} />
+            <CountList title="Jobs by status" rows={jobsByStatus} mapLabel={statusLabel} />
+            <CountList title="Jobs by model" rows={jobsByModel} />
+            <CountList title="Jobs by operation" rows={jobsByOperation} />
           </div>
 
           <article className="panel">
-            <h2>Последние задачи</h2>
+            <h2>Recent jobs</h2>
             <JobsTable jobs={jobs.slice(0, 8)} busy={busy} onCancel={onCancel} />
           </article>
         </section>
@@ -343,7 +344,7 @@ export function App() {
 
       {tab === 'agents' && overview ? (
         <section className="stack">
-          {agents.length === 0 ? <p className="muted">Агенты не подключены.</p> : null}
+          {agents.length === 0 ? <p className="muted">No agents connected.</p> : null}
           {agents.map((agent) => (
             <article className="panel" key={agent.id}>
               <div className="panel-head">
@@ -353,28 +354,28 @@ export function App() {
                 </div>
                 <div className="row-actions">
                   <span className={agent.idle ? 'pill pill-ok' : 'pill pill-warn'}>
-                    {agent.idle ? 'Свободен' : 'Занят'}
+                    {agent.idle ? 'Idle' : 'Busy'}
                   </span>
                   <Button type="button" variant="danger" onClick={() => void onDeleteAgent(agent)} disabled={busy}>
-                    Удалить
+                    Remove
                   </Button>
                 </div>
               </div>
-              {agent.reason ? <p>Причина: {agent.reason}</p> : <p className="muted">Причина не указана.</p>}
+              {agent.reason ? <p>Reason · {agent.reason}</p> : <p className="muted">No reason provided.</p>}
               <p>
-                Прогретые модели:{' '}
-                {agent.warm.length ? agent.warm.join(', ') : 'нет'}
+                Warm models{' '}
+                {agent.warm.length ? agent.warm.join(', ') : 'None'}
               </p>
               {agent.profiles.length === 0 ? (
-                <p className="muted">Профили не заданы.</p>
+                <p className="muted">No profiles configured.</p>
               ) : (
                 <div className="table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Профиль</th>
-                        <th>Модель</th>
-                        <th>Операция</th>
+                        <th>Profile</th>
+                        <th>Model</th>
+                        <th>Operation</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -397,16 +398,16 @@ export function App() {
       {tab === 'jobs' && overview ? (
         <section className="stack">
           <article className="panel">
-            <h2>Фильтры</h2>
+            <h2>Filters</h2>
             <div className="filters">
               <label>
-                Поиск
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="id, приложение, модель" />
+                Search
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="ID, application, model" />
               </label>
               <label>
-                Статус
+                Status
                 <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                  <option value="all">Все</option>
+                  <option value="all">All</option>
                   {['accepted', 'queued', 'leased', 'running', 'succeeded', 'failed', 'expired', 'cancelled'].map((status) => (
                     <option key={status} value={status}>
                       {statusLabel(status)}
@@ -415,9 +416,9 @@ export function App() {
                 </select>
               </label>
               <label>
-                Модель
+                Model
                 <select value={modelFilter} onChange={(event) => setModelFilter(event.target.value)}>
-                  <option value="all">Все</option>
+                  <option value="all">All</option>
                   {models.map((model) => (
                     <option key={model} value={model}>
                       {model}
@@ -426,9 +427,9 @@ export function App() {
                 </select>
               </label>
               <label>
-                Операция
+                Operation
                 <select value={operationFilter} onChange={(event) => setOperationFilter(event.target.value)}>
-                  <option value="all">Все</option>
+                  <option value="all">All</option>
                   {operations.map((operation) => (
                     <option key={operation} value={operation}>
                       {operation}
@@ -438,11 +439,11 @@ export function App() {
               </label>
             </div>
             <p className="muted">
-              Показано {filteredJobs.length.toLocaleString('ru-RU')} из {jobs.length.toLocaleString('ru-RU')}
+              Showing {filteredJobs.length.toLocaleString('en-US')} of {jobs.length.toLocaleString('en-US')}
             </p>
           </article>
           <article className="panel">
-            <h2>Задачи</h2>
+            <h2>Jobs</h2>
             <JobsTable jobs={filteredJobs} busy={busy} onCancel={onCancel} />
           </article>
         </section>
@@ -451,14 +452,14 @@ export function App() {
       {tab === 'tokens' ? (
         <section className="stack">
           <article className="panel">
-            <h2>Новый токен</h2>
+            <h2>New token</h2>
             <form className="form" onSubmit={(event) => void onCreateToken(event)}>
               <label>
-                Приложение
+                Application
                 <input value={appId} onChange={(event) => setAppId(event.target.value)} autoComplete="off" />
               </label>
               <fieldset>
-                <legend>Области доступа</legend>
+                <legend>Scopes</legend>
                 <div className="checks">
                   {TOKEN_SCOPES.map((scope) => (
                     <label key={scope.id} className="check">
@@ -475,41 +476,41 @@ export function App() {
                 </div>
               </fieldset>
               <label>
-                Модели
+                Models
                 <input
                   value={modelsText}
                   onChange={(event) => setModelsText(event.target.value)}
-                  placeholder="через запятую, пусто — без ограничения в форме"
+                  placeholder="Comma-separated model IDs"
                 />
               </label>
               <label>
-                Входящие
+                Inboxes
                 <input
                   value={inboxesText}
                   onChange={(event) => setInboxesText(event.target.value)}
-                  placeholder="через запятую"
+                  placeholder="Comma-separated names"
                 />
               </label>
               <Button type="submit" variant="primary" disabled={busy}>
-                Создать токен
+                Create token
               </Button>
             </form>
           </article>
           <article className="panel">
-            <h2>Выданные токены</h2>
+            <h2>Issued tokens</h2>
             {tokensError ? <p className="error-text">{tokensError}</p> : null}
-            {tokens === null && !tokensError ? <p className="muted">Загрузка токенов…</p> : null}
-            {tokens && tokens.length === 0 ? <p className="muted">Токенов нет.</p> : null}
+            {tokens === null && !tokensError ? <p className="muted">Loading tokens…</p> : null}
+            {tokens && tokens.length === 0 ? <p className="muted">No tokens yet.</p> : null}
             {tokens && tokens.length > 0 ? (
               <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>Идентификатор</th>
-                      <th>Приложение</th>
-                      <th>Области</th>
-                      <th>Модели</th>
-                      <th>Входящие</th>
+                      <th>ID</th>
+                      <th>Application</th>
+                      <th>Scopes</th>
+                      <th>Models</th>
+                      <th>Inboxes</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -523,7 +524,7 @@ export function App() {
                         <td>{token.inboxes.join(', ') || '—'}</td>
                         <td>
                           <Button type="button" variant="danger" onClick={() => void onDeleteToken(token)} disabled={busy}>
-                            Отозвать
+                            Revoke
                           </Button>
                         </td>
                       </tr>
@@ -539,10 +540,10 @@ export function App() {
       {tab === 'invitations' ? (
         <section className="stack">
           <article className="panel">
-            <h2>Приглашение агента</h2>
-            <p>Создайте одноразовое приглашение. Код появится один раз и не сохраняется в браузере.</p>
+            <h2>Agent invitation</h2>
+            <p>Create a single-use invitation. The code appears once and your browser will not save it.</p>
             <Button type="button" variant="primary" onClick={() => void onCreateInvitation()} disabled={busy}>
-              Создать приглашение
+              Create invitation
             </Button>
           </article>
         </section>
@@ -557,7 +558,7 @@ function StatCard({ label, value }: { label: string; value: number }) {
   return (
     <article className="card">
       <p className="muted">{label}</p>
-      <strong>{value.toLocaleString('ru-RU')}</strong>
+      <strong>{value.toLocaleString('en-US')}</strong>
     </article>
   )
 }
@@ -575,13 +576,13 @@ function CountList({
     <article className="panel">
       <h2>{title}</h2>
       {rows.length === 0 ? (
-        <p className="muted">Нет данных в текущей выборке задач.</p>
+        <p className="muted">No data for these jobs.</p>
       ) : (
         <ul className="count-list">
           {rows.map(([key, value]) => (
             <li key={key}>
               <span>{mapLabel ? mapLabel(key) : key}</span>
-              <strong>{value.toLocaleString('ru-RU')}</strong>
+              <strong>{value.toLocaleString('en-US')}</strong>
             </li>
           ))}
         </ul>
@@ -599,19 +600,19 @@ function JobsTable({
   busy: boolean
   onCancel: (job: Job) => Promise<void>
 }) {
-  if (jobs.length === 0) return <p className="muted">Задач нет.</p>
+  if (jobs.length === 0) return <p className="muted">No jobs found.</p>
   return (
     <div className="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Задача</th>
-            <th>Приложение</th>
-            <th>Статус</th>
-            <th>Модель</th>
-            <th>Операция</th>
-            <th>Принята</th>
-            <th>Попытки</th>
+            <th>Job</th>
+            <th>Application</th>
+            <th>Status</th>
+            <th>Model</th>
+            <th>Operation</th>
+            <th>Submitted</th>
+            <th>Attempts</th>
             <th></th>
           </tr>
         </thead>
@@ -630,7 +631,7 @@ function JobsTable({
               <td>
                 {CANCELLABLE.has(job.status) ? (
                   <Button type="button" variant="secondary" onClick={() => void onCancel(job)} disabled={busy}>
-                    Отменить
+                    Cancel
                   </Button>
                 ) : (
                   '—'
@@ -645,5 +646,5 @@ function JobsTable({
 }
 
 function uniqueSorted(values: string[]): string[] {
-  return [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'))
+  return [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'en'))
 }

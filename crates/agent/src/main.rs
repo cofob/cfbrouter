@@ -46,6 +46,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Read settings as JSON, or validate and optionally save JSON from stdin.
+    Settings {
+        #[arg(long, required = true)]
+        json: bool,
+        #[arg(long, conflicts_with = "save")]
+        check: bool,
+        #[arg(long)]
+        save: bool,
+    },
     Pause,
     Resume,
     StopNow,
@@ -85,6 +94,29 @@ async fn main() {
 
 async fn try_main() -> Result<()> {
     let cli = Cli::parse();
+    if let Commands::Settings { save, check, .. } = cli.command {
+        return settings(cli.config, check, save);
+    }
+    run(cli).await
+}
+
+fn settings(path: Option<PathBuf>, check: bool, save: bool) -> Result<()> {
+    if !check && !save {
+        let config = Config::load(path.as_ref())?;
+        println!("{}", serde_json::to_string(&config)?);
+        return Ok(());
+    }
+
+    let config: Config =
+        serde_json::from_reader(std::io::stdin().lock()).context("invalid settings JSON")?;
+    if save {
+        config.save(path)
+    } else {
+        config.validate()
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
     let config = Config::load(cli.config.as_ref())?;
     config.validate()?;
     let paths = Paths::new(config.state_dir());
@@ -147,6 +179,7 @@ async fn try_main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Settings { .. } => unreachable!("handled before loading daemon config"),
         Commands::Pause => {
             let mut control = paths.load_control().unwrap_or_default();
             control.paused = true;

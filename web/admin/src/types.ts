@@ -61,24 +61,24 @@ export type TokenRecord = {
 export type TabId = 'overview' | 'agents' | 'jobs' | 'tokens' | 'invitations'
 
 export const TOKEN_SCOPES = [
-  { id: 'jobs:submit', label: 'Отправка задач' },
-  { id: 'jobs:read', label: 'Чтение задач' },
-  { id: 'jobs:cancel', label: 'Отмена задач' },
-  { id: 'models:read', label: 'Список моделей' },
-  { id: 'inbox:receive', label: 'Получение входящих' },
-  { id: 'inbox:ack', label: 'Подтверждение входящих' },
-  { id: 'inference:direct', label: 'Прямой вывод' },
+  { id: 'jobs:submit', label: 'Submit jobs' },
+  { id: 'jobs:read', label: 'Read jobs' },
+  { id: 'jobs:cancel', label: 'Cancel jobs' },
+  { id: 'models:read', label: 'List models' },
+  { id: 'inbox:receive', label: 'Receive inbox messages' },
+  { id: 'inbox:ack', label: 'Acknowledge inbox messages' },
+  { id: 'inference:direct', label: 'Direct inference' },
 ] as const
 
 export const STATUS_LABELS: Record<string, string> = {
-  accepted: 'Принято',
-  leased: 'Назначено агенту',
-  queued: 'В очереди',
-  running: 'Выполняется',
-  succeeded: 'Успешно',
-  failed: 'Ошибка',
-  expired: 'Истекло',
-  cancelled: 'Отменено',
+  accepted: 'Accepted',
+  leased: 'Assigned',
+  queued: 'Queued',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  expired: 'Expired',
+  cancelled: 'Cancelled',
 }
 
 export const EMPTY_STATS: Stats = {

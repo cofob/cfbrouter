@@ -21,3 +21,37 @@ finally {
     Invoke-Setup uninstall
 }
 if (Test-Path $agent) { throw 'Uninstall left the agent installed' }
+
+# Exercise the exact MSI route used by the desktop updater, including removal
+# of the previous per-user registration.
+function Install-Msi([string]$Path) {
+    $file = (Get-Item $Path).FullName
+    $log = Join-Path $env:RUNNER_TEMP 'cfbrouter-upgrade.log'
+    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$file`" /qn /norestart /l*v `"$log`""
+    if ($process.ExitCode -ne 0) {
+        Get-Content $log -Tail 30
+        throw "MSI installation failed with exit code $($process.ExitCode)"
+    }
+}
+
+function Get-Registration {
+    Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' |
+        Where-Object { $_.DisplayName -eq 'cfbrouter' }
+}
+
+Install-Msi 'upgrade-fixture/*.msi'
+$previous = @(Get-Registration)
+if ($previous.Count -ne 1) { throw 'Expected a single MSI installation before upgrade' }
+Install-Msi 'dist/*.msi'
+try {
+    $current = @(Get-Registration)
+    if ($current.Count -ne 1 -or $current[0].PSChildName -eq $previous[0].PSChildName) {
+        throw 'Upgrade did not replace the previous MSI registration'
+    }
+    & $agent settings --json | ConvertFrom-Json | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Upgraded agent could not load settings' }
+}
+finally {
+    Invoke-Setup uninstall
+}
+if ((Test-Path $agent) -or (Get-Registration)) { throw 'Uninstall left files or registrations' }

@@ -3,106 +3,41 @@ use auto_launch::AutoLaunchBuilder;
 use serde_json::Value;
 use std::{
     env,
-    io::{BufRead, BufReader},
-    process::{Child, Command, Stdio},
+    io::Write,
+    process::{Child, Command, Output, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+mod login;
+use login::{Login, begin_login, cancel_login, poll_login};
 
 pub enum Update {
     State(Status, bool),
     Message(String),
     Code(String, String),
     Login(bool),
+    Config(Value),
+    Saved,
     Quit,
 }
 
-fn agent() -> std::io::Result<Command> {
-    let binary = format!("cfbrouter-agent{}", env::consts::EXE_SUFFIX);
-    let mut cmd = Command::new(env::current_exe()?.with_file_name(binary));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    Ok(cmd)
-}
-
-fn login(server: &str, tx: &Sender<Update>) -> std::io::Result<bool> {
-    let mut child = agent()?
-        .args(["login", "--server", server, "--json"])
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let Some(out) = child.stdout.take() else {
-        return Ok(false);
-    };
-    for line in BufReader::new(out).lines().map_while(Result::ok) {
-        if let Ok(v) = serde_json::from_str::<Value>(&line)
-            && let Some(code) = v["user_code"].as_str()
-            && let Some(url) = v["verification_uri_complete"]
-                .as_str()
-                .or(v["verification_uri"].as_str())
-            && (url.starts_with("https://") || url.starts_with("http://127.0.0.1:"))
-        {
-            let _ = tx.send(Update::Code(url.into(), code.into()));
-        }
-    }
-    Ok(child.wait()?.success())
-}
-
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Status {
-    pub bound: bool,
     pub paused: bool,
     pub label: String,
     pub warm: Vec<String>,
+    pub agent_id: String,
+    pub active_attempt: String,
+    pub reason: String,
+    pub stopping: bool,
+    pub running: bool,
 }
 
-fn status() -> std::io::Result<Status> {
-    let output = agent()?
-        .args(["status", "--json"])
-        .stdout(Stdio::piped())
-        .output()?;
-    let v: Value = serde_json::from_slice(&output.stdout)?;
-    let label = if v["paused"] == true {
-        "На паузе".into()
-    } else if v["running"] != true {
-        "Агент остановлен".into()
-    } else if let Some(profile) = v["active_profile"].as_str() {
-        format!("Обработка · {profile}")
-    } else if v["idle"] == true {
-        "Готов к работе".into()
-    } else {
-        match v["reason"].as_str() {
-            Some("no_profiles") => "Добавьте профиль в agent.toml".into(),
-            Some("user_active") => "Ожидание простоя ПК".into(),
-            _ => "Проверка нагрузки CPU и GPU".into(),
-        }
-    };
-    Ok(Status {
-        bound: v["agent_id"].is_string(),
-        paused: v["paused"] == true,
-        label,
-        warm: serde_json::from_value(v["warm_profiles"].clone()).unwrap_or_default(),
-    })
-}
-
-fn start_daemon(child: &mut Option<Child>) -> std::io::Result<()> {
-    if let Some(proc) = child
-        && proc.try_wait()?.is_none()
-    {
-        return Ok(());
+impl Status {
+    pub fn bound(&self) -> bool {
+        !self.agent_id.is_empty()
     }
-    *child = Some(
-        agent()?
-            .args(["run", "--headless", "--non-interactive"])
-            .spawn()?,
-    );
-    Ok(())
 }
 
 pub fn start(tx: Sender<Update>) -> Sender<Action> {
@@ -110,7 +45,7 @@ pub fn start(tx: Sender<Update>) -> Sender<Action> {
     thread::spawn(move || {
         if worker(&receive, &tx).is_err() {
             let _ = tx.send(Update::Message(
-                "Не удалось запустить cfbrouter-agent рядом с приложением".into(),
+                "Could not start cfbrouter-agent next to the desktop app".into(),
             ));
         }
     });
@@ -125,70 +60,392 @@ fn worker(rx: &Receiver<Action>, tx: &Sender<Update>) -> std::io::Result<()> {
         .build()
         .ok();
     let mut child = None;
-    start_daemon(&mut child)?;
+    let mut login = None;
+    if status().bound() {
+        start_daemon(&mut child)?;
+    }
+    send_config(tx);
     loop {
+        poll_login(&mut login, &mut child, tx);
+        let state = status();
         let enabled = auto
             .as_ref()
-            .and_then(|a| a.is_enabled().ok())
+            .and_then(|launch| launch.is_enabled().ok())
             .unwrap_or_default();
-        let state = status().unwrap_or_else(|_| Status {
-            label: "Проверьте конфигурацию агента".into(),
-            ..Status::default()
-        });
-        let paused = state.paused;
-        if tx.send(Update::State(state, enabled)).is_err() {
+        if tx.send(Update::State(state.clone(), enabled)).is_err() {
+            cancel_login(&mut login);
+            stop_daemon(&mut child)?;
             break;
         }
-        let action = match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(action) => action,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        let wait = if login.is_some() {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_secs(1)
         };
-        match action {
-            Action::Login(url) => {
-                let updates = tx.clone();
-                thread::spawn(move || {
-                    let success = login(&url, &updates).unwrap_or_default();
-                    let _ = updates.send(Update::Login(success));
-                });
-            }
-            Action::Autostart => {
-                if auto
-                    .as_ref()
-                    .is_none_or(|a| (if enabled { a.disable() } else { a.enable() }).is_err())
-                {
-                    let _ = tx.send(Update::Message("Не удалось изменить автозапуск".into()));
-                }
-            }
-            Action::Show => (),
-            Action::Quit => {
-                if let Some(mut process) = child.take()
-                    && process.try_wait()?.is_none()
-                {
-                    agent()?.arg("stop-now").status()?;
-                    process.wait()?;
-                    if !paused {
-                        agent()?.arg("resume").status()?;
-                    }
-                }
-                let _ = tx.send(Update::Quit);
+        let action = match rx.recv_timeout(wait) {
+            Ok(action) => action,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                cancel_login(&mut login);
+                stop_daemon(&mut child)?;
                 break;
             }
-            action => {
-                let arg = match action {
-                    Action::Pause => "pause",
-                    Action::Stop => "stop-now",
-                    _ => "resume",
-                };
-                if !agent()?.arg(arg).status()?.success() {
-                    let _ = tx.send(Update::Message(
-                        "Команда агента завершилась с ошибкой".into(),
-                    ));
-                } else if matches!(action, Action::Resume) {
-                    start_daemon(&mut child)?;
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        };
+        if handle(action, &mut child, &mut login, &state, auto.as_ref(), tx)? {
+            break;
         }
     }
     Ok(())
+}
+
+fn handle(
+    action: Action,
+    child: &mut Option<Child>,
+    login: &mut Option<Login>,
+    state: &Status,
+    auto: Option<&auto_launch::AutoLaunch>,
+    tx: &Sender<Update>,
+) -> std::io::Result<bool> {
+    match action {
+        Action::Show => {}
+        Action::Settings => send_config(tx),
+        Action::Autostart => toggle_autostart(auto, tx),
+        Action::Login(server, invitation) => {
+            begin_login(&server, invitation.as_deref(), child, login, state, tx)?;
+        }
+        Action::CancelLogin => {
+            if let Some(job) = login.as_ref() {
+                let paused = job.paused;
+                cancel_login(login);
+                restore_pause(paused);
+                let _ = tx.send(Update::Message("Login cancelled".into()));
+                let _ = tx.send(Update::Login(false));
+                restart_if_bound(child, state.bound())?;
+            }
+        }
+        Action::Logout => logout(child, login, tx)?,
+        Action::Save(config) => save_config(&config, child, login, state, tx)?,
+        Action::Quit => {
+            let paused = login.as_ref().map_or(state.paused, |job| job.paused);
+            cancel_login(login);
+            stop_daemon(child)?;
+            restore_pause(paused);
+            let _ = tx.send(Update::Quit);
+            return Ok(true);
+        }
+        Action::Pause | Action::Resume | Action::Stop => run_control(&action, child, tx)?,
+    }
+    Ok(false)
+}
+
+fn run_control(
+    action: &Action,
+    child: &mut Option<Child>,
+    tx: &Sender<Update>,
+) -> std::io::Result<()> {
+    let arg = match action {
+        Action::Pause => "pause",
+        Action::Stop => "stop-now",
+        _ => "resume",
+    };
+    match invoke(&[arg], None) {
+        Ok(output) if output.status.success() => {
+            if matches!(action, Action::Resume) {
+                start_daemon(child)?;
+            }
+        }
+        Ok(output) => send_error(tx, &output, "The agent command failed"),
+        Err(error) => {
+            let _ = tx.send(Update::Message(error));
+        }
+    }
+    Ok(())
+}
+
+fn logout(
+    child: &mut Option<Child>,
+    login: &mut Option<Login>,
+    tx: &Sender<Update>,
+) -> std::io::Result<()> {
+    cancel_login(login);
+    stop_daemon(child)?;
+    match invoke(&["logout"], None) {
+        Ok(output) if output.status.success() => {
+            let _ = tx.send(Update::Message("This PC is disconnected".into()));
+        }
+        Ok(output) => send_error(tx, &output, "Could not log out"),
+        Err(error) => {
+            let _ = tx.send(Update::Message(error));
+        }
+    }
+    Ok(())
+}
+
+fn save_config(
+    config: &Value,
+    child: &mut Option<Child>,
+    login: &mut Option<Login>,
+    state: &Status,
+    tx: &Sender<Update>,
+) -> std::io::Result<()> {
+    if login.is_some() {
+        let _ = tx.send(Update::Message(
+            "Finish or cancel login before saving settings".into(),
+        ));
+        return Ok(());
+    }
+    let Ok(payload) = serde_json::to_vec(config) else {
+        let _ = tx.send(Update::Message("Settings JSON is invalid".into()));
+        return Ok(());
+    };
+    if let Err(error) = check_settings(&payload) {
+        let _ = tx.send(Update::Message(error));
+        return Ok(());
+    }
+    stop_daemon(child)?;
+    let saved = invoke(&["settings", "--json", "--save"], Some(&payload));
+    restore_pause(state.paused);
+    let bound = status().bound();
+    restart_if_bound(child, bound)?;
+    match saved {
+        Ok(output) if output.status.success() => {
+            let _ = tx.send(Update::Saved);
+            send_config(tx);
+        }
+        Ok(output) => send_error(tx, &output, "Could not save settings"),
+        Err(error) => {
+            let _ = tx.send(Update::Message(error));
+        }
+    }
+    Ok(())
+}
+
+fn check_settings(payload: &[u8]) -> Result<(), String> {
+    match invoke(&["settings", "--json", "--check"], Some(payload)) {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(command_error(&output, "Settings are invalid")),
+        Err(error) => Err(error),
+    }
+}
+
+fn restore_pause(paused: bool) {
+    let _ = invoke(&[if paused { "pause" } else { "resume" }], None);
+}
+
+fn restart_if_bound(child: &mut Option<Child>, bound: bool) -> std::io::Result<()> {
+    if bound {
+        start_daemon(child)?;
+    }
+    Ok(())
+}
+
+fn toggle_autostart(auto: Option<&auto_launch::AutoLaunch>, tx: &Sender<Update>) {
+    let enabled = auto
+        .and_then(|launch| launch.is_enabled().ok())
+        .unwrap_or_default();
+    if auto.is_none_or(|launch| {
+        if enabled {
+            launch.disable()
+        } else {
+            launch.enable()
+        }
+        .is_err()
+    }) {
+        let _ = tx.send(Update::Message("Could not change autostart".into()));
+    }
+}
+
+fn send_config(tx: &Sender<Update>) {
+    match load_config() {
+        Ok(config) => {
+            let _ = tx.send(Update::Config(config));
+        }
+        Err(error) => {
+            let _ = tx.send(Update::Message(error));
+        }
+    }
+}
+
+fn load_config() -> Result<Value, String> {
+    let output = invoke(&["settings", "--json"], None)?;
+    if !output.status.success() {
+        return Err(command_error(&output, "Could not read agent settings"));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| "Agent settings JSON is invalid".to_owned())
+}
+
+fn status() -> Status {
+    let Ok(output) = invoke(&["status", "--json"], None) else {
+        return Status {
+            label: "Check the agent configuration".into(),
+            ..Status::default()
+        };
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return Status {
+            label: "Check the agent configuration".into(),
+            ..Status::default()
+        };
+    };
+    Status {
+        paused: value["paused"] == true,
+        label: status_label(&value),
+        warm: serde_json::from_value(value["warm_profiles"].clone()).unwrap_or_default(),
+        agent_id: value["agent_id"].as_str().unwrap_or_default().to_owned(),
+        active_attempt: value["active_attempt"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        reason: value["reason"].as_str().unwrap_or_default().to_owned(),
+        stopping: value["stopping"] == true,
+        running: value["running"] == true,
+    }
+}
+
+fn status_label(value: &Value) -> String {
+    if value["stopping"] == true && value["running"] == true {
+        return "Stopping".into();
+    }
+    if value["paused"] == true {
+        return "Paused".into();
+    }
+    if value["running"] != true {
+        return "Agent stopped".into();
+    }
+    if let Some(profile) = value["active_profile"].as_str() {
+        return format!("Working · {profile}");
+    }
+    if value["idle"] == true {
+        return "Ready".into();
+    }
+    match value["reason"].as_str() {
+        Some("no_profiles") => "Add a model profile in Settings".into(),
+        Some("user_active") => "Waiting for the PC to become idle".into(),
+        Some("host_load") => "Waiting for CPU, GPU, or memory load to drop".into(),
+        Some("paused") => "Paused".into(),
+        Some("stop_now") => "Stopped".into(),
+        Some("busy") => "Busy".into(),
+        Some("stopped") => "Agent stopped".into(),
+        _ => "Checking CPU and GPU load".into(),
+    }
+}
+
+fn start_daemon(child: &mut Option<Child>) -> std::io::Result<()> {
+    if let Some(process) = child
+        && process.try_wait()?.is_none()
+    {
+        return Ok(());
+    }
+    let mut command = agent()?;
+    command.args(["run", "--headless", "--non-interactive"]);
+    *child = Some(command.spawn()?);
+    Ok(())
+}
+
+fn stop_daemon(child: &mut Option<Child>) -> std::io::Result<()> {
+    let Some(mut process) = child.take() else {
+        return Ok(());
+    };
+    if process.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let _ = invoke(&["stop-now"], None);
+    let deadline = Instant::now() + stop_timeout();
+    loop {
+        if process.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let _ = process.kill();
+            process.wait()?;
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn stop_timeout() -> Duration {
+    let profiles = load_config()
+        .ok()
+        .and_then(|config| config["profiles"].as_array().map(Vec::len))
+        .unwrap_or(1)
+        .max(1);
+    Duration::from_secs(15 + 120 * u64::try_from(profiles).unwrap_or(1))
+}
+
+fn invoke(args: &[&str], input: Option<&[u8]>) -> Result<Output, String> {
+    let mut command = agent().map_err(|_| missing_agent())?;
+    command.args(args);
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = command
+        .spawn()
+        .map_err(|_| "Could not start cfbrouter-agent".to_owned())?;
+    if let Some(bytes) = input {
+        let mut stdin = process
+            .stdin
+            .take()
+            .ok_or_else(|| "Could not write agent settings".to_owned())?;
+        stdin
+            .write_all(bytes)
+            .map_err(|_| "Could not write agent settings".to_owned())?;
+    }
+    process
+        .wait_with_output()
+        .map_err(|_| "cfbrouter-agent did not finish".to_owned())
+}
+
+fn agent() -> std::io::Result<Command> {
+    let binary = format!("cfbrouter-agent{}", env::consts::EXE_SUFFIX);
+    let mut command = Command::new(env::current_exe()?.with_file_name(binary));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
+}
+
+fn send_error(tx: &Sender<Update>, output: &Output, fallback: &str) {
+    let _ = tx.send(Update::Message(command_error(output, fallback)));
+}
+
+fn command_error(output: &Output, fallback: &str) -> String {
+    stderr_text(&output.stderr)
+        .or_else(|| stderr_text(&output.stdout))
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn stderr_text(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .rev()
+        .find_map(public_line)
+}
+
+fn public_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let line = line.strip_prefix("cfbrouter-agent: ").unwrap_or(line);
+    let lowered = line.to_ascii_lowercase();
+    if lowered.contains("poll_token")
+        || lowered.contains("\"credential\"")
+        || lowered.contains("password=")
+        || lowered.contains("secret=")
+    {
+        return Some("The agent command failed. Check the configuration and try again.".into());
+    }
+    Some(line.chars().take(240).collect())
+}
+
+fn missing_agent() -> String {
+    "Could not find cfbrouter-agent next to the desktop app".into()
 }

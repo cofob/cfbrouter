@@ -1,13 +1,14 @@
 use super::Action;
 use std::sync::mpsc::Sender;
 
-const ENTRIES: [(&str, Action); 6] = [
-    ("Открыть cfbrouter", Action::Show),
-    ("Приостановить", Action::Pause),
-    ("Остановить сейчас", Action::Stop),
-    ("Продолжить", Action::Resume),
-    ("Переключить автозапуск", Action::Autostart),
-    ("Завершить работу", Action::Quit),
+const ENTRIES: [(&str, Action); 7] = [
+    ("Open cfbrouter", Action::Show),
+    ("Settings", Action::Settings),
+    ("Pause", Action::Pause),
+    ("Stop now", Action::Stop),
+    ("Resume", Action::Resume),
+    ("Toggle autostart", Action::Autostart),
+    ("Quit cfbrouter", Action::Quit),
 ];
 
 #[cfg(target_os = "linux")]

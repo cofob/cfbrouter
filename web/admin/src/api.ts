@@ -33,7 +33,7 @@ export function getCsrfToken(): string {
 
 function redirectToLogin(): never {
   window.location.assign('/auth/login')
-  throw new ApiError(401, 'Требуется вход')
+  throw new ApiError(401, 'Sign in required')
 }
 
 async function parseError(res: Response): Promise<string> {
@@ -44,7 +44,7 @@ async function parseError(res: Response): Promise<string> {
   } catch {
     /* ignore non-json error bodies */
   }
-  return `Ошибка ${res.status}`
+  return `HTTP ${res.status}`
 }
 
 async function request<T>(path: string, init: RequestInit = {}, absolute = false): Promise<T> {
@@ -174,7 +174,7 @@ export async function createInvitation(): Promise<string> {
     body: JSON.stringify({}),
   })
   if (typeof data?.invitation !== 'string' || !data.invitation) {
-    throw new ApiError(500, 'Сервер не вернул приглашение')
+    throw new ApiError(500, 'The server did not return an invitation')
   }
   return data.invitation
 }
@@ -194,7 +194,7 @@ export async function createToken(payload: {
     body: JSON.stringify(payload),
   })
   if (typeof data?.token !== 'string' || !data.token) {
-    throw new ApiError(500, 'Сервер не вернул токен')
+    throw new ApiError(500, 'The server did not return a token')
   }
   return data.token
 }

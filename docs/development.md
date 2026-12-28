@@ -1,10 +1,10 @@
-# Сборка и проверка cfbrouter
+# Build and test cfbrouter
 
-Команды выполняются из корня проекта. Понадобятся актуальный Rust stable с Clippy и rustfmt, Node.js 24 с npm, uv и Docker. Устанавливать движок инференса для сквозного теста не нужно.
+Run each section from the repository root. Install the latest stable Rust toolchain with Clippy and rustfmt, Node.js 24 with npm, uv, and Docker. The end-to-end tests supply a test engine.
 
-## Сервер и агент
+## Server and agent
 
-Сначала соберите SPA. При компиляции сервера Rust встраивает файлы из `web/admin/dist`. После изменения фронтенда повторите оба шага.
+Build the admin console first. The Rust compiler embeds the files from `web/admin/dist` in the server binary. Rebuild both the console and the server after changing the frontend.
 
 ```sh
 (cd web/admin && npm ci --ignore-scripts && npm run build)
@@ -14,7 +14,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Команда `cargo build --release --locked -p cfbrouter` создаёт сервер в `target/release/cfbrouter`. Для установки только агента достаточно `cargo build --release --locked -p cfbrouter-agent`. Ему не нужна сборка SPA.
+Run `cargo build --release --locked -p cfbrouter` to create `target/release/cfbrouter`. To build just the agent, run `cargo build --release --locked -p cfbrouter-agent`. You can skip the frontend build in that case.
 
 ## Python
 
@@ -28,23 +28,23 @@ uv run --no-sync pytest
 uv build
 ```
 
-## Сквозной тест на Linux
+## End-to-end tests on Linux
 
-Для проверки SQLite, входа по паролю и регистрации по QR достаточно собрать бинарники и выполнить команду ниже. Docker, внешний OIDC и Nginx для этого сценария не нужны.
+After building the binaries, test SQLite, password authentication, and device enrollment locally. This test runs without Docker, an external OIDC provider, or Nginx.
 
 ```sh
 CFBROUTER_TEST_LOCAL=1 uv run --python 3.13 --project python/cfbrouter \
   --locked --all-extras --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
 ```
 
-Базовая проверка внешнего режима использует Docker.
+Use Docker for the basic test with external storage.
 
 ```sh
 uv run --no-project --python 3.13 --with './python/cfbrouter[openai]' \
   --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
 ```
 
-Для полного сценария со всеми адаптерами и Nginx выполните
+Run the full test with all adapters and Nginx.
 
 ```sh
 CFBROUTER_TEST_ADAPTERS=1 CFBROUTER_TEST_NGINX=/usr/sbin/nginx \
@@ -52,15 +52,15 @@ CFBROUTER_TEST_ADAPTERS=1 CFBROUTER_TEST_NGINX=/usr/sbin/nginx \
   --with 'pyjwt[crypto]>=2.10,<3' python tests/e2e.py
 ```
 
-Переменная `CFBROUTER_TEST_ADAPTERS=1` включает Pydantic AI и временный сервер Temporal. Подписчик передаёт сигнал в Workflow, а Activity сохраняет ответ вне его истории.
+`CFBROUTER_TEST_ADAPTERS=1` enables Pydantic AI and starts a temporary Temporal server. The inbox subscriber signals the Workflow, and an Activity stores the response outside Workflow history.
 
-Чтобы проверить ещё и маршруты Nginx, задайте `CFBROUTER_TEST_NGINX` с путём к исполняемому файлу nginx. Тест использует временный конфиг и отдельный порт. Сервер, агент и провайдер идентификации общаются по HTTP на loopback. Тест временно поднимает контейнеры `redis:7-alpine` и `rabbitmq:4-alpine` с локальными портами. Реальные пароли, токены и GPU не используются.
+Set `CFBROUTER_TEST_NGINX` to the nginx executable to include proxy routing in the test. The test creates a temporary configuration and uses a separate port. The server, agent, and test identity provider communicate over HTTP on loopback. The external storage test starts temporary `redis:7-alpine` and `rabbitmq:4-alpine` containers with local ports. The tests use disposable credentials and run without a GPU.
 
-Проверяются OIDC и выдача токена через админку, регистрация по приглашению и коду устройства, дубликаты запросов, дедлайн, отмена, перезапуск backend, сохранение тела запроса, чтение по ID и подтверждение доставки. Агент запускает два экземпляра [тестового сервера](../tests/engine.py). OpenAI SDK проверяет чат, SSE и embeddings. Во время медленного задания тест останавливает агент и проверяет повторную попытку после возобновления.
+The tests cover OIDC, token creation in the admin console, invitation and device code enrollment, duplicate requests, deadlines, cancellation, server restarts, request body preservation, result retrieval by ID, and delivery acknowledgments. The agent runs two instances of the [test engine](../tests/engine.py). The OpenAI SDK exercises chat, SSE, and embeddings. During a slow job, the test stops the agent, resumes it, and checks that the job retries.
 
-## Приложение для ПК
+## Desktop app
 
-У приложения отдельный Cargo workspace. Зависимости GPUI не попадают в сборку сервера и консольного агента. На Linux нужны [библиотеки для GPUI](../.github/actions/desktop-deps/action.yml), графический сеанс с X11 или XWayland и драйвер Vulkan. Для трея используется StatusNotifierItem.
+The desktop app has its own Cargo workspace to keep GPUI dependencies out of the server and command-line agent builds. Linux requires the [GPUI libraries](../.github/actions/desktop-deps/action.yml), an X11 or XWayland session, and a Vulkan driver. The system tray uses StatusNotifierItem.
 
 ```sh
 cargo build --release --locked -p cfbrouter-agent
@@ -70,17 +70,17 @@ cp target/release/cfbrouter-agent desktop/target/release/
 desktop/target/release/cfbrouter-desktop
 ```
 
-На Windows поместите оба файла `.exe` в один каталог. Для первого запуска настройте [локальный профиль](usage.md#подключить-пк).
+On Windows, put both `.exe` files in the same directory. [Configure a local profile](usage.md#connect-a-pc) on first launch.
 
-## Локальная сборка пакетов
+## Build packages locally
 
-На Linux x86-64 Docker собирает сервер, агент и приложение на базе Debian 13. В каталоге `dist/` появятся три DEB и три RPM. Для рабочего ПК установите агент и приложение одной версии. Для сервера с GPU достаточно агента.
+On x86-64 Linux, Docker builds the server, agent, and desktop app on Debian 13. The build writes three DEB and three RPM files to `dist/`. Install matching versions of the agent and desktop app on a workstation. A headless GPU host needs only the agent package.
 
 ```sh
 docker build -f deploy/Dockerfile --target packages --output type=local,dest=dist .
 ```
 
-Для проверки именно тех бинарников, которые попали в DEB, распакуйте их и запустите [сквозной тест](#сквозной-тест-на-linux) в той же оболочке.
+To test the binaries shipped in the DEB packages, extract them and run the [end-to-end tests](#end-to-end-tests-on-linux) in the same shell.
 
 ```sh
 package_root=$(mktemp -d)
@@ -88,33 +88,55 @@ for package in dist/*.deb; do dpkg-deb -x "$package" "$package_root"; done
 export CFBROUTER_BIN_DIR="$package_root/usr/bin"
 ```
 
-На Windows x64 установите Rust stable с MSVC, Visual Studio Build Tools с компонентами C++ и .NET SDK. Скрипт загружает WiX во временный каталог и создаёт установщики MSI и EXE в `dist/`. Версия должна совпадать с Cargo.toml.
+After building the admin console, you can package static Linux x86-64 binaries for the server and command-line agent. The script checks for dynamic dependencies with `readelf` and runs both binaries.
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install musl-tools
+packaging/build-musl.sh
+```
+
+On Windows x64, install stable Rust with MSVC and the C++ components of Visual Studio Build Tools.
 
 ```powershell
 cargo build --locked --release -p cfbrouter-agent
 cargo build --locked --release --manifest-path desktop/Cargo.toml
-$env:VERSION = "0.1.0"
-./packaging/build-windows.ps1
+New-Item -ItemType Directory windows-bin
+Copy-Item target/release/cfbrouter-agent.exe, desktop/target/release/cfbrouter-desktop.exe windows-bin
 ```
 
-## Выпуск
+Copy the `windows-bin` directory to the repository root on Ubuntu 24.04. GNOME msitools builds a per-user MSI. The NSIS installer bundles that same MSI. Both installers go to `dist/`.
 
-CI проверяет pull request и `main`. Обновление той же ветки отменяет устаревшие проверки. Кэши npm, uv, Cargo и NuGet разделены по зависимостям и платформам. При совпадении исходников, версии Rust и конфигурации сборки GPUI используется уже проверенный бинарник приложения. Windows-раннер устанавливает EXE, запускает агент и удаляет приложение.
+```sh
+sudo apt-get install wixl msitools nsis
+packaging/build-windows.sh
+```
 
-Перед выпуском синхронизируйте версии в Cargo.toml, desktop/Cargo.toml, web/admin/package.json и python/cfbrouter/pyproject.toml и обновите lock-файлы. После успешного CI создайте тег на том же коммите. Например, для первого кандидата
+## Releases
+
+CI checks pull requests and `main`. A new push cancels outdated checks on the same branch. npm, uv, and Cargo caches are keyed by dependencies and platform. CI reuses a tested desktop binary when the source, Rust version, and GPUI build settings match. A Windows runner installs the EXE, runs the agent, and uninstalls the app.
+
+Before a release, synchronize the versions in `Cargo.toml`, `desktop/Cargo.toml`, `web/admin/package.json`, and `python/cfbrouter/pyproject.toml`. Update the lockfiles. Once CI passes, tag the tested commit. These commands create the first release candidate.
 
 ```sh
 git tag -a v0.1.0-rc.1 -m "cfbrouter 0.1.0 RC 1"
 git push origin v0.1.0-rc.1
 ```
 
-- Тег `vX.Y.Z-rc.N` запускает проверки, публикацию в GHCR и предварительный выпуск GitHub Releases. Python-пакет получает версию `X.Y.ZrcN`. Установщик Windows сохраняет числовую версию `X.Y.Z`, поэтому перед установкой стабильного выпуска удалите RC.
-- Тег `vX.Y.Z` дополнительно публикует пакет `cfbrouter` через PyPI Trusted Publishing. До первого стабильного тега зарегистрируйте издателя для репозитория, файла `release.yml` и GitHub environment `pypi`. Крейты не публикуются.
-- Docker-образы `cfbrouter-backend` и `cfbrouter-agent` используют прошедшие тесты бинарники. Пакеты Linux и Windows хранятся в GHCR как OCI-артефакты `cfbrouter-linux` и `cfbrouter-windows`. После загрузки CI скачивает их обратно и сверяет SHA-256. В GitHub Releases приложены установщики, Python-пакет и `SHA256SUMS`.
+- A `vX.Y.Z-rc.N` tag runs checks, publishes to GHCR, and creates a GitHub prerelease. The Python package version is `X.Y.ZrcN`. The last numeric field in the MSI version is `100 × Z + N` for a release candidate and `100 × Z + 99` for a stable release. This lets Windows Installer upgrade a release candidate to the stable version.
+- A `vX.Y.Z` tag also publishes `cfbrouter` to PyPI through Trusted Publishing. Before the first stable tag, register a publisher for this repository, the `release.yml` workflow, and the `pypi` GitHub environment. The Rust crates stay unpublished.
+- The `cfbrouter-backend` and `cfbrouter-agent` Docker images use the tested binaries. GHCR stores Linux and Windows packages as `cfbrouter-linux` and `cfbrouter-windows` OCI artifacts. CI downloads them again after upload and verifies their SHA-256 checksums. GitHub Releases includes the installers, two static musl archives, the Python package, and `SHA256SUMS`. GitHub issues an attestation for each file.
 
-## Границы прототипа
+Download the release files into one directory. Verify the origin of the checksum manifest, then check every file against it.
 
-- Один backend и одна активная попытка на агент. Профили разных групп могут оставаться загруженными одновременно. Выбор тёплого ПК опирается на последнюю успешную переписку и состояние движка. Фактическое наличие префикса в KV-кэше зависит от движка.
-- В режиме SQLite результат и запись в inbox сохраняются в общей транзакции. Во внешнем режиме Redis хранит задание, результат, сессии, разрешения и состояние доставки. RabbitMQ передаёт ссылки на задания и результаты через две долговечные очереди. Именованные inbox реализованы в Redis. Потеря данных Redis не восстанавливается из RabbitMQ.
-- Админка показывает подключённых агентов, последние 200 заданий и счётчики. Подробного учёта токенов, затрат и экспорта истории пока нет.
-- Сквозной тест проверяет передачу tools и structured output до движка. Корректность генерации по схеме, задержки реальной модели и освобождение видеопамяти проверяйте на целевом ПК.
+```sh
+gh attestation verify SHA256SUMS --repo cofob/cfbrouter --signer-workflow cofob/cfbrouter/.github/workflows/release.yml
+sha256sum --check SHA256SUMS
+```
+
+## Prototype limitations
+
+- Run a single server instance. Each agent handles one active attempt at a time. Profiles in different resource groups can stay loaded together. The scheduler uses the last successful conversation and engine state to choose a warm host. The engine determines whether the prefix is still in its KV cache.
+- SQLite stores the result and inbox event in one transaction. With external storage, Redis holds jobs, results, sessions, permissions, and delivery state, including named inboxes. RabbitMQ carries job and result references in two durable queues. Those references cannot restore lost Redis data.
+- The admin console shows connected agents, the latest 200 jobs, and counters. Detailed token usage, cost tracking, and history export are unavailable.
+- The end-to-end test checks that tools and structured output settings reach the engine. Verify schema compliance, model latency, and GPU memory release on the target PC.
