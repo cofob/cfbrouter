@@ -1,0 +1,11 @@
+[server]
+listen = "127.0.0.1:8080"
+public_url = "http://127.0.0.1:8080"
+
+[admin]
+# Вставьте результат cfbrouter hash-password. Вместо password_hash можно задать password.
+password_hash = ""
+
+# Без раздела storage сервер создаст cfbrouter.sqlite3 в рабочем каталоге.
+# [storage]
+# sqlite_path = "/var/lib/cfbrouter/cfbrouter.sqlite3"

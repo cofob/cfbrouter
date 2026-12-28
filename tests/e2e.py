@@ -1,4 +1,4 @@
-"""Run from the checkout after building the two binaries. Requires Docker."""
+"""Run from the checkout after building the two binaries. Use CFBROUTER_TEST_LOCAL=1 to run without Docker."""
 
 import asyncio
 import json
@@ -24,7 +24,9 @@ from cfbrouter.errors import ConflictError
 from cfbrouter.adapters.openai import create_async_openai
 from issuer import Issuer
 
-NGINX = os.getenv("CFBROUTER_TEST_NGINX")
+LOCAL = os.getenv("CFBROUTER_TEST_LOCAL") == "1"
+NGINX = None if LOCAL else os.getenv("CFBROUTER_TEST_NGINX")
+PASSWORD = secrets.token_urlsafe(24)
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("CFBROUTER_BIN_DIR", ROOT / "target/debug")).resolve()
 CHAT = {"model": "chat", "messages": [{"role": "user", "content": "Привет"}]}
@@ -95,7 +97,7 @@ def serve(stack, backend, url):
     raise TimeoutError("backend startup")
 
 
-def setup(stack, root):
+def external_config(stack, root):
     issuer = Issuer()
     threading.Thread(target=issuer.serve_forever, daemon=True).start()
     stack.callback(issuer.server_close)
@@ -119,6 +121,40 @@ def setup(stack, root):
         "token-hmac-key": secrets.token_hex(32),
     }.items():
         (root / name).write_text(value)
+    for _ in range(50):
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", int(rabbit)), timeout=1
+            ) as sock:
+                sock.sendall(b"AMQP\x00\x00\x09\x01")
+                if sock.recv(1):
+                    break
+        except OSError:
+            pass
+        time.sleep(0.5)
+    config = (ROOT / "deploy/config.example.toml").read_text()
+    return config.replace("https://id.example.org/tenant", issuer.url).replace(
+        "/etc/cfbrouter/secrets", str(root)
+    )
+
+
+def local_config(root):
+    encoded = subprocess.check_output(
+        [BIN / "cfbrouter", "hash-password"], text=True, input=PASSWORD + "\n"
+    ).strip()
+    assert encoded.startswith("$argon2id$") and PASSWORD not in encoded
+    return f'''[server]
+listen = "127.0.0.1:8080"
+public_url = "https://llm.example.org"
+[storage]
+sqlite_path = "{root}/state.sqlite3"
+[admin]
+password_hash = "{encoded}"
+'''
+
+
+def setup(stack, root):
+    config = local_config(root) if LOCAL else external_config(stack, root)
     address = f"127.0.0.1:{free_port()}"
     upstream = f"http://{address}"
     url = upstream
@@ -145,24 +181,15 @@ http {{
     }}
 }}""")
         start(stack, NGINX, "-e", "stderr", "-p", str(root), "-c", str(conf))
-    config = (ROOT / "deploy/config.example.toml").read_text()
     config = config.replace("127.0.0.1:8080", address).replace(
         "https://llm.example.org", url
     )
-    config = config.replace("https://id.example.org/tenant", issuer.url)
-    (root / "config").write_text(config.replace("/etc/cfbrouter/secrets", str(root)))
+    (root / "config").write_text(config)
     backend = [BIN / "cfbrouter", "--config", root / "config"]
-    for _ in range(50):
-        try:
-            with socket.create_connection(
-                ("127.0.0.1", int(rabbit)), timeout=1
-            ) as sock:
-                sock.sendall(b"AMQP\x00\x00\x09\x01")
-                if sock.recv(1):
-                    break
-        except OSError:
-            pass
-        time.sleep(0.5)
+    if LOCAL:
+        plain = config.split("password_hash =", 1)[0] + f'password = "{PASSWORD}"\n'
+        (root / "plain-config").write_text(plain)
+        run(BIN / "cfbrouter", "--config", root / "plain-config", "check")
     run(*backend, "check")
     config = f'''server_url = "{url}"
 state_dir = "{root}/state"
@@ -191,11 +218,28 @@ readiness_path = "/health"
 
 def admin_login(url):
     with httpx.Client(base_url=url, follow_redirects=True) as admin:
-        assert admin.get("/admin/", follow_redirects=False).status_code == (
-            302 if NGINX else 401
+        assert admin.get("/admin/", follow_redirects=False).status_code in (
+            302,
+            303,
         )
         assert admin.get("/api/admin/v1/overview").status_code == 401
         page = admin.get("/auth/login")
+        if LOCAL:
+            assert 'name="password"' in page.text
+            assert (
+                admin.post("/auth/login", data={"password": PASSWORD}).status_code
+                == 403
+            )
+            headers = {"Origin": url}
+            assert (
+                admin.post(
+                    "/auth/login", data={"password": "wrong"}, headers=headers
+                ).status_code
+                == 401
+            )
+            page = admin.post(
+                "/auth/login", data={"password": PASSWORD}, headers=headers
+            )
         assert page.status_code == 200 and "/admin/assets/" in page.text, (
             page.status_code
         )
@@ -244,7 +288,7 @@ async def test(stack, root):
     url, upstream, backend, agent = setup(stack, root)
     server = serve(stack, backend, upstream)
     key, invitation = admin_login(url)
-    print("OIDC, SPA, CSRF, tokens, invitation OK", flush=True)
+    print("Admin login, SPA, CSRF, tokens, invitation OK", flush=True)
     sdk = dict(base_url=url, api_key=key)
     payload = dict(
         CHAT,
@@ -275,7 +319,7 @@ async def test(stack, root):
         assert (await client.status(request.request_id)).status == "queued"
     stop(server)
     serve(stack, backend, upstream)
-    print("No host, deadline, cancellation, AMQP admission and restart OK", flush=True)
+    print("No host, deadline, cancellation, admission and restart OK", flush=True)
     secret = root / "invite"
     secret.write_text(invitation)
     secret.chmod(0o600)
@@ -288,8 +332,31 @@ async def test(stack, root):
     )
     device = root / "device"
     device.write_text(f'state_dir = "{root}/device-state"')
-    code = run(agent[0], "--config", device, "login", "--server", url, "--json")
-    assert json.loads(code)["user_code"] == "TEST-CODE" and "credential" not in code
+    args = [agent[0], "--config", device, "login", "--server", url, "--json"]
+    if LOCAL:
+        process = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
+        stack.callback(stop, process)
+        flow = json.loads(process.stdout.readline())
+        assert "credential" not in flow and "poll_token" not in flow
+        page = httpx.get(flow["verification_uri_complete"]).raise_for_status()
+        assert flow["user_code"] in page.text
+        form = dict(user_code=flow["user_code"], password=PASSWORD)
+        approve = url + "/auth/device"
+        assert httpx.post(approve, data=form).status_code == 403
+        headers = {"Origin": url}
+        assert (
+            httpx.post(
+                approve, data=dict(form, password="wrong"), headers=headers
+            ).status_code
+            == 401
+        )
+        result = httpx.post(approve, data=form, headers=headers).raise_for_status()
+        assert "credential" not in result.text
+        assert httpx.post(approve, data=form, headers=headers).status_code >= 400
+        assert process.wait(12) == 0
+    else:
+        code = run(*args)
+        assert json.loads(code)["user_code"] == "TEST-CODE" and "credential" not in code
     print("Device flow and one-time enrollment OK", flush=True)
     daemon = start(stack, *agent, "run", "--headless", "--non-interactive")
     async with AsyncClient(**sdk) as client:
@@ -380,7 +447,10 @@ async def test(stack, root):
         resumed.terminate()
         assert resumed.wait(6) == 0
         assert not json.loads(run(*agent, "status", "--json"))["running"]
-        print("Busy agent, immediate interruption, resume, retry and SIGTERM OK", flush=True)
+        print(
+            "Busy agent, immediate interruption, resume, retry and SIGTERM OK",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

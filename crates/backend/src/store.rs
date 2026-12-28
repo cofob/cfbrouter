@@ -1,11 +1,13 @@
-//! Redis owns the durable state. The AMQP messages only carry an internal
-//! reference, so duplicate or late deliveries cannot overwrite a result.
+//! Persist queue state in SQLite or Redis. AMQP messages carry references only.
+use crate::db::Db;
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use redis::{AsyncCommands, Script, aio::ConnectionManager};
+use redis::{AsyncCommands, Script};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+mod sqlite;
 
 const TTL: i64 = 7 * 86400;
 pub const ACTIVE: &str = "cfb:active";
@@ -86,17 +88,62 @@ impl Job {
 }
 
 #[derive(Clone)]
-pub struct Store(pub ConnectionManager);
+pub struct Store(pub Db);
 impl Store {
+    pub async fn new(db: Db) -> Result<Self> {
+        if let Db::Sqlite(sqlite) = &db {
+            sqlite::init(sqlite).await?;
+        }
+        Ok(Self(db))
+    }
+
+    pub fn redis(&self) -> Result<redis::aio::ConnectionManager> {
+        match &self.0 {
+            Db::Redis(db) => Ok(db.clone()),
+            Db::Sqlite(_) => anyhow::bail!("AMQP requires Redis"),
+        }
+    }
+
+    pub async fn stats(&self) -> Result<std::collections::HashMap<String, u64>> {
+        match &self.0 {
+            Db::Sqlite(db) => sqlite::stats(db).await,
+            Db::Redis(db) => Ok(db.clone().hgetall("cfb:stats").await?),
+        }
+    }
+    pub async fn increment_stat(&self, name: &'static str) -> Result<()> {
+        match &self.0 {
+            Db::Sqlite(db) => sqlite::increment(db, name).await?,
+            Db::Redis(db) => {
+                db.clone()
+                    .hincr::<_, _, _, usize>("cfb:stats", name, 1)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn cleanup(&self) -> Result<()> {
+        sqlite::cleanup(self.0.sqlite()?).await
+    }
+
     pub async fn get(&self, k: &str) -> Result<Option<Job>> {
-        let text: Option<String> = self.0.clone().hget(k, "meta").await?;
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::get(db, k).await;
+        }
+        let text: Option<String> = self.redis()?.hget(k, "meta").await?;
         Ok(text.map(|v| serde_json::from_str(&v)).transpose()?)
     }
     pub async fn body(&self, k: &str) -> Result<String> {
-        Ok(self.0.clone().hget(k, "body").await?)
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::body(db, k).await;
+        }
+        Ok(self.redis()?.hget(k, "body").await?)
     }
     pub async fn create(&self, j: &mut Job, payload: &str) -> Result<bool> {
-        j.sequence = self.0.clone().incr("cfb:seq", 1).await?;
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::create(db, j, payload).await;
+        }
+        j.sequence = self.redis()?.incr("cfb:seq", 1).await?;
         let inserted: bool = Script::new(
             r"
             if redis.call('EXISTS',KEYS[1])==1 then return 0 end
@@ -115,14 +162,17 @@ impl Store {
         .arg(payload)
         .arg(j.sequence)
         .arg(j.accepted_at.timestamp_millis())
-        .invoke_async(&mut self.0.clone())
+        .invoke_async(&mut self.redis()?)
         .await?;
         Ok(inserted)
     }
     // A caller that loses a race reads the new state before trying again.
     pub async fn save(&self, j: &mut Job, body: Option<&str>) -> Result<bool> {
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::save(db, j, body).await;
+        }
         let rev = j.sequence;
-        j.sequence = self.0.clone().incr("cfb:seq", 1).await?;
+        j.sequence = self.redis()?.incr("cfb:seq", 1).await?;
         let result:i32=Script::new(r"
             if redis.call('HGET',KEYS[1],'rev')~=ARGV[1] then return 0 end
             local t=redis.call('TIME')
@@ -142,7 +192,7 @@ impl Store {
             .arg(rev).arg(serde_json::to_string(j)?).arg(j.sequence)
             .arg(if j.finished_at.is_some() {"final"}else{"active"})
             .arg(body.unwrap_or("")).arg(j.process_before.timestamp_millis()).arg(&j.status).arg(TTL)
-            .invoke_async(&mut self.0.clone()).await?;
+            .invoke_async(&mut self.redis()?).await?;
         if result == -1 {
             j.sequence = rev;
             j.finish("expired", Some("deadline exceeded"));
@@ -151,7 +201,10 @@ impl Store {
         Ok(result == 1)
     }
     pub async fn jobs(&self, history: bool) -> Result<Vec<Job>> {
-        let mut con = self.0.clone();
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::jobs(db, history).await;
+        }
+        let mut con = self.redis()?;
         let keys: Vec<String> = if history {
             con.zrevrange(HISTORY, 0, 199).await?
         } else {
@@ -188,22 +241,24 @@ impl Store {
         .key(OUTBOX)
         .arg(j.sequence)
         .arg(TTL)
-        .invoke_async::<i32>(&mut self.0.clone())
+        .invoke_async::<i32>(&mut self.redis()?)
         .await?;
         Ok(())
     }
     pub async fn reserve(&self, queue: &str, models: &[String]) -> Result<Option<Value>> {
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::reserve(db, queue, models).await;
+        }
         let delivery = Uuid::new_v4().to_string();
         let now = Utc::now();
         let until = now + TimeDelta::seconds(60);
         let keys: Vec<String> = self
-            .0
-            .clone()
+            .redis()?
             .zrangebyscore(queue, 0, now.timestamp_millis())
             .await?;
         for key in keys {
             let Some(job) = self.get(&key).await? else {
-                self.0.clone().zrem::<_, _, usize>(queue, &key).await?;
+                self.redis()?.zrem::<_, _, usize>(queue, &key).await?;
                 continue;
             };
             // The same request ID may be used again after retention expires.
@@ -224,7 +279,7 @@ impl Store {
                 return redis.call('HGET',KEYS[2],'body')")
                 .key(queue).key(&key).key(format!("cfb:delivery:{queue}:{delivery}"))
                 .arg(now.timestamp_millis()).arg(until.timestamp_millis()).arg(&delivery).arg(job.sequence)
-                .invoke_async(&mut self.0.clone()).await?;
+                .invoke_async(&mut self.redis()?).await?;
             if let Some(body) = body {
                 return Ok(Some(
                     json!({"delivery_id":delivery,"ack_before":until,"result":job.result(&body)?}),
@@ -234,6 +289,9 @@ impl Store {
         Ok(None)
     }
     pub async fn ack(&self, queue: &str, id: Uuid) -> Result<bool> {
+        if let Db::Sqlite(db) = &self.0 {
+            return sqlite::ack(db, queue, id).await;
+        }
         let ok = Script::new(
             r"
             local job=redis.call('GET',KEYS[2])
@@ -247,8 +305,138 @@ impl Store {
         .key(format!("cfb:delivery:{queue}:{id}"))
         .arg(TTL)
         .arg(id.to_string())
-        .invoke_async(&mut self.0.clone())
+        .invoke_async(&mut self.redis()?)
         .await?;
         Ok(ok)
+    }
+}
+
+#[cfg(test)]
+mod sqlite_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_queue_round_trip_and_ack_are_idempotent() {
+        let db = Db::open_sqlite(std::path::Path::new(":memory:"))
+            .await
+            .unwrap();
+        let store = Store::new(db).await.unwrap();
+        let now = Utc::now();
+        let mut job = Job {
+            request_id: Uuid::new_v4(),
+            thread_id: Uuid::new_v4(),
+            app_id: "test-app".into(),
+            reply_to: "results".into(),
+            operation: "chat.completions".into(),
+            model: "chat".into(),
+            process_before: now + TimeDelta::hours(1),
+            accepted_at: now,
+            attempts: 0,
+            status: "accepted".into(),
+            fingerprint: "fingerprint".into(),
+            generation: Uuid::new_v4(),
+            attempt_id: None,
+            lease_until: None,
+            finished_at: None,
+            reason: None,
+            retry_after: None,
+            failures: 0,
+            sequence: 0,
+        };
+        assert!(store.create(&mut job, r#"{"model":"chat"}"#).await.unwrap());
+        assert_eq!(store.body(&job.key()).await.unwrap(), r#"{"model":"chat"}"#);
+        job.status = "queued".into();
+        assert!(store.save(&mut job, None).await.unwrap());
+        assert!(
+            store
+                .jobs(false)
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.status == "queued")
+        );
+        job.finish("succeeded", None);
+        assert!(
+            store
+                .save(&mut job, Some(r#"{"choices":[]}"#))
+                .await
+                .unwrap()
+        );
+        let queue = inbox("test-app", "results");
+        let delivery = store
+            .reserve(&queue, &["chat".into()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery["result"]["status"], "succeeded");
+        let id = Uuid::parse_str(delivery["delivery_id"].as_str().unwrap()).unwrap();
+        assert!(store.ack(&queue, id).await.unwrap());
+        assert!(store.ack(&queue, id).await.unwrap());
+        assert!(
+            store
+                .reserve(&queue, &["chat".into()])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.stats().await.unwrap().get("succeeded"), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn sqlite_rejects_late_success_and_expired_ack() {
+        let db = Db::open_sqlite(std::path::Path::new(":memory:"))
+            .await
+            .unwrap();
+        let store = Store::new(db.clone()).await.unwrap();
+        let now = Utc::now();
+        let mut job = Job {
+            request_id: Uuid::new_v4(),
+            thread_id: Uuid::new_v4(),
+            app_id: "test-app".into(),
+            reply_to: "results".into(),
+            operation: "chat.completions".into(),
+            model: "chat".into(),
+            process_before: now - TimeDelta::seconds(1),
+            accepted_at: now,
+            attempts: 0,
+            status: "accepted".into(),
+            fingerprint: "fingerprint".into(),
+            generation: Uuid::new_v4(),
+            attempt_id: None,
+            lease_until: None,
+            finished_at: None,
+            reason: None,
+            retry_after: None,
+            failures: 0,
+            sequence: 0,
+        };
+        assert!(store.create(&mut job, r#"{"model":"chat"}"#).await.unwrap());
+        job.finish("succeeded", None);
+        assert!(
+            store
+                .save(&mut job, Some(r#"{"choices":[]}"#))
+                .await
+                .unwrap()
+        );
+        assert_eq!(job.status, "expired");
+        let queue = inbox("test-app", "results");
+        let delivery = store
+            .reserve(&queue, &["chat".into()])
+            .await
+            .unwrap()
+            .unwrap();
+        let id = delivery["delivery_id"].as_str().unwrap().to_owned();
+        let Db::Sqlite(sqlite) = db else {
+            panic!("expected SQLite")
+        };
+        sqlite
+            .call(move |connection| {
+                connection.execute("UPDATE jobs SET available=0 WHERE delivery=?1", [id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let stale = Uuid::parse_str(delivery["delivery_id"].as_str().unwrap()).unwrap();
+        assert!(!store.ack(&queue, stale).await.unwrap());
     }
 }

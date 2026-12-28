@@ -1,22 +1,30 @@
 mod admin;
+mod backend;
 mod enrollment;
 mod oidc;
+mod password;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
+use crate::db::Db;
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
 use axum::{
     Router,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use rand::{TryRngCore, rngs::OsRng};
-use redis::aio::ConnectionManager;
 use ring::aead;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -61,6 +69,43 @@ pub struct OidcAccessConfig {
     pub enroll: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordConfig {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub password_hash: Option<String>,
+}
+
+impl PasswordConfig {
+    fn resolve(self) -> Result<String> {
+        ensure!(
+            self.password.is_some() ^ self.password_hash.is_some(),
+            "configure exactly one local password or password_hash"
+        );
+        if let Some(password_hash) = self.password_hash {
+            password::validate_password_hash(&password_hash)?;
+            return Ok(password_hash);
+        }
+        hash_password(self.password.as_deref().context("password is missing")?)
+    }
+}
+
+/// Create a salted Argon2id hash for the local administrator password.
+pub fn hash_password(password: &str) -> Result<String> {
+    ensure!(
+        password.len() >= 12,
+        "administrator password must be at least 12 bytes"
+    );
+    ensure!(password.len() <= 1024, "administrator password is too long");
+    let salt =
+        SaltString::encode_b64(&random_bytes(16)?).context("could not encode password salt")?;
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)?
+        .to_string())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Access {
     pub app_id: String,
@@ -76,15 +121,21 @@ pub struct Auth {
 
 struct AuthInner {
     client: reqwest::Client,
-    config: OidcConfig,
-    discovery: oidc::Discovery,
-    web: oidc::ClientSettings,
-    device: oidc::ClientSettings,
+    oidc: Option<OidcProvider>,
     public_url: String,
     public_origin: String,
     secure_cookies: bool,
     hmac_key: Vec<u8>,
-    redis: ConnectionManager,
+    db: Db,
+    local_password_hash: Option<String>,
+    login_attempts: Mutex<VecDeque<Instant>>,
+}
+
+pub(super) struct OidcProvider {
+    config: OidcConfig,
+    discovery: oidc::Discovery,
+    web: oidc::ClientSettings,
+    device: oidc::ClientSettings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,37 +175,33 @@ pub struct TokenMetadata {
 }
 
 impl Auth {
-    #[allow(clippy::too_many_lines)]
+    pub(super) fn oidc(&self) -> Result<&OidcProvider> {
+        self.inner
+            .oidc
+            .as_ref()
+            .context("OIDC authentication is not configured")
+    }
+
+    pub(super) fn local_mode(&self) -> bool {
+        self.inner.local_password_hash.is_some()
+    }
+
     pub async fn new(
-        config: OidcConfig,
+        config: Option<OidcConfig>,
+        local: Option<PasswordConfig>,
         public_url: String,
         hmac_key: Vec<u8>,
-        redis: ConnectionManager,
+        db: Db,
     ) -> Result<Self> {
         ensure!(
             hmac_key.len() >= 32,
             "token HMAC key must contain at least 32 bytes"
         );
         ensure!(
-            !config.web.client_id.trim().is_empty(),
-            "OIDC web client ID is empty"
+            config.is_some() ^ local.is_some(),
+            "configure exactly one admin authentication mode"
         );
-        ensure!(
-            !config.device.client_id.trim().is_empty(),
-            "OIDC device client ID is empty"
-        );
-        ensure!(
-            !config.access.claim_path.is_empty(),
-            "OIDC role claim path is empty"
-        );
-        ensure!(
-            !config.access.admin.is_empty(),
-            "OIDC admin role list is empty"
-        );
-        ensure!(
-            !config.access.enroll.is_empty(),
-            "OIDC enrollment role list is empty"
-        );
+        let local_password_hash = local.map(PasswordConfig::resolve).transpose()?;
 
         let public = reqwest::Url::parse(&public_url).context("invalid public URL")?;
         ensure!(
@@ -176,6 +223,52 @@ impl Auth {
         let public_origin = public.origin().ascii_serialization();
         let public_url = public_origin.clone();
 
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("could not create auth HTTP client")?;
+        let provider = match config {
+            Some(config) => Some(Self::load_oidc(config, &client).await?),
+            None => None,
+        };
+
+        Ok(Self {
+            inner: Arc::new(AuthInner {
+                client,
+                oidc: provider,
+                public_url,
+                public_origin,
+                secure_cookies: public.scheme() == "https",
+                hmac_key,
+                db,
+                local_password_hash,
+                login_attempts: Mutex::new(VecDeque::new()),
+            }),
+        })
+    }
+
+    fn validate_oidc(config: &OidcConfig) -> Result<()> {
+        ensure!(
+            !config.web.client_id.trim().is_empty(),
+            "OIDC web client ID is empty"
+        );
+        ensure!(
+            !config.device.client_id.trim().is_empty(),
+            "OIDC device client ID is empty"
+        );
+        ensure!(
+            !config.access.claim_path.is_empty(),
+            "OIDC role claim path is empty"
+        );
+        ensure!(
+            !config.access.admin.is_empty(),
+            "OIDC admin role list is empty"
+        );
+        ensure!(
+            !config.access.enroll.is_empty(),
+            "OIDC enrollment role list is empty"
+        );
         let issuer = reqwest::Url::parse(&config.issuer).context("invalid OIDC issuer URL")?;
         ensure!(
             issuer.username().is_empty() && issuer.password().is_none(),
@@ -189,16 +282,16 @@ impl Auth {
             is_allowed_url(&issuer),
             "OIDC issuer must use HTTPS (HTTP is allowed for loopback testing)"
         );
+        Ok(())
+    }
+
+    async fn load_oidc(config: OidcConfig, client: &reqwest::Client) -> Result<OidcProvider> {
+        Self::validate_oidc(&config)?;
         let discovery_url = format!(
             "{}/.well-known/openid-configuration",
             config.issuer.trim_end_matches('/')
         );
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .context("could not create OIDC HTTP client")?;
         let discovery: oidc::Discovery = client
             .get(&discovery_url)
             .send()
@@ -258,10 +351,10 @@ impl Auth {
             "OIDC device authorization endpoint URL must not include a fragment"
         );
 
-        let web = oidc::ClientSettings::load(&client, &config.web)
+        let web = oidc::ClientSettings::load(client, &config.web)
             .await
             .context("could not load OIDC web client settings")?;
-        let device = oidc::ClientSettings::load(&client, &config.device)
+        let device = oidc::ClientSettings::load(client, &config.device)
             .await
             .context("could not load OIDC device client settings")?;
         ensure!(
@@ -273,19 +366,11 @@ impl Auth {
             "OIDC device scopes must include openid"
         );
 
-        Ok(Self {
-            inner: Arc::new(AuthInner {
-                client,
-                config,
-                discovery,
-                web,
-                device,
-                public_url,
-                public_origin,
-                secure_cookies: public.scheme() == "https",
-                hmac_key,
-                redis,
-            }),
+        Ok(OidcProvider {
+            config,
+            discovery,
+            web,
+            device,
         })
     }
 
@@ -293,7 +378,7 @@ impl Auth {
         let bearer = normalize_bearer(bearer)?;
         let (agent_id, _) = parse_agent_credential(bearer)?;
         let key = agent_key(agent_id);
-        let Some(raw) = self.redis_get(&key).await? else {
+        let Some(raw) = self.read_record(&key).await? else {
             bail!("agent credential is invalid or revoked");
         };
         let record: AgentRecord = serde_json::from_str(&raw).context("invalid agent record")?;
@@ -309,7 +394,7 @@ impl Auth {
     pub async fn authorize(&self, bearer: &str) -> Result<Access> {
         let bearer = normalize_bearer(bearer)?;
         let token_id = parse_app_token_id(bearer)?;
-        let Some(raw) = self.redis_get(&token_key(token_id)).await? else {
+        let Some(raw) = self.read_record(&token_key(token_id)).await? else {
             bail!("application token is invalid or revoked");
         };
         let record: TokenRecord =
@@ -333,10 +418,10 @@ impl Auth {
                 created_at: chrono::Utc::now().timestamp(),
             };
             let encoded = serde_json::to_string(&record)?;
-            let set_result = self.redis_set_nx(&token_key(&id), &encoded, 0).await?;
+            let set_result = self.insert_record(&token_key(&id), &encoded, 0).await?;
             if set_result {
-                if let Err(error) = self.redis_sadd("cfbrouter:v1:tokens", &id).await {
-                    let _ = self.redis_del(&token_key(&id)).await;
+                if let Err(error) = self.index_record("cfbrouter:v1:tokens", &id).await {
+                    let _ = self.delete_record(&token_key(&id)).await;
                     return Err(error);
                 }
                 return Ok(token);
@@ -350,7 +435,7 @@ impl Auth {
             let invitation = format!("cfbi-v1-{}", random_urlsafe(32)?);
             let digest = self.hmac_encoded(&invitation)?;
             if self
-                .redis_set_nx(&invitation_key(&digest), "1", INVITATION_TTL_SECONDS)
+                .insert_record(&invitation_key(&digest), "1", INVITATION_TTL_SECONDS)
                 .await?
             {
                 return Ok(invitation);
@@ -375,11 +460,7 @@ impl Auth {
         );
         let digest = self.hmac_encoded(invitation)?;
         let key = invitation_key(&digest);
-        let value: Option<String> = redis::cmd("GETDEL")
-            .arg(key)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .context("could not redeem invitation")?;
+        let value = self.get_del(&key).await?;
         ensure!(value.is_some(), "invitation is invalid or expired");
         Ok(())
     }
@@ -400,9 +481,9 @@ impl Auth {
                 revoked: false,
             };
             let encoded = serde_json::to_string(&record)?;
-            if self.redis_set_nx(&agent_key(&id), &encoded, 0).await? {
-                if let Err(error) = self.redis_sadd("cfbrouter:v1:agents", &id).await {
-                    let _ = self.redis_del(&agent_key(&id)).await;
+            if self.insert_record(&agent_key(&id), &encoded, 0).await? {
+                if let Err(error) = self.index_record("cfbrouter:v1:agents", &id).await {
+                    let _ = self.delete_record(&agent_key(&id)).await;
                     return Err(error);
                 }
                 return Ok((id, credential));
@@ -412,15 +493,11 @@ impl Auth {
     }
 
     pub(super) async fn list_tokens(&self) -> Result<Vec<TokenMetadata>> {
-        let ids: Vec<String> = redis::cmd("SMEMBERS")
-            .arg("cfbrouter:v1:tokens")
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .context("could not list application tokens")?;
+        let ids = self.token_ids().await?;
         let mut metadata = Vec::new();
         for id in ids {
-            let Some(raw) = self.redis_get(&token_key(&id)).await? else {
-                self.redis_srem("cfbrouter:v1:tokens", &id).await?;
+            let Some(raw) = self.read_record(&token_key(&id)).await? else {
+                self.unindex_record("cfbrouter:v1:tokens", &id).await?;
                 continue;
             };
             let record: TokenRecord =
@@ -446,14 +523,9 @@ impl Auth {
         if decode_canonical(id, 12).is_none() {
             return Ok(false);
         }
-        let mut connection = self.inner.redis.clone();
-        let deleted: i64 = redis::cmd("DEL")
-            .arg(token_key(id))
-            .query_async(&mut connection)
-            .await
-            .context("could not revoke application token")?;
-        self.redis_srem("cfbrouter:v1:tokens", id).await?;
-        Ok(deleted > 0)
+        let deleted = self.remove(&token_key(id)).await?;
+        self.unindex_record("cfbrouter:v1:tokens", id).await?;
+        Ok(deleted)
     }
 
     pub(super) async fn delete_agent(&self, id: &str) -> Result<bool> {
@@ -461,14 +533,10 @@ impl Auth {
             return Ok(false);
         };
         let normalized = parsed.to_string();
-        let mut connection = self.inner.redis.clone();
-        let deleted: i64 = redis::cmd("DEL")
-            .arg(agent_key(&normalized))
-            .query_async(&mut connection)
-            .await
-            .context("could not revoke agent")?;
-        self.redis_srem("cfbrouter:v1:agents", &normalized).await?;
-        Ok(deleted > 0)
+        let deleted = self.remove(&agent_key(&normalized)).await?;
+        self.unindex_record("cfbrouter:v1:agents", &normalized)
+            .await?;
+        Ok(deleted)
     }
 
     pub(super) fn hmac_encoded(&self, value: &str) -> Result<String> {
@@ -497,124 +565,43 @@ impl Auth {
         open_secret_with_key(&self.inner.hmac_key, encoded)
     }
 
-    pub(super) async fn redis_get(&self, key: &str) -> Result<Option<String>> {
-        redis::cmd("GET")
-            .arg(key)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not read Redis key `{key}`"))
-    }
-
-    pub(super) async fn redis_set_nx(
-        &self,
-        key: &str,
-        value: &str,
-        ttl_seconds: u64,
-    ) -> Result<bool> {
-        let mut command = redis::cmd("SET");
-        command.arg(key).arg(value).arg("NX");
-        if ttl_seconds > 0 {
-            command.arg("EX").arg(ttl_seconds);
-        }
-        let result: Option<String> = command
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not write Redis key `{key}`"))?;
-        Ok(result.is_some())
-    }
-
-    pub(super) async fn redis_set(&self, key: &str, value: &str, ttl_seconds: u64) -> Result<()> {
-        let _: String = redis::cmd("SET")
-            .arg(key)
-            .arg(value)
-            .arg("EX")
-            .arg(ttl_seconds.max(1))
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not update Redis key `{key}`"))?;
-        Ok(())
-    }
-
-    pub(super) async fn redis_sadd(&self, key: &str, value: &str) -> Result<()> {
-        let _: i64 = redis::cmd("SADD")
-            .arg(key)
-            .arg(value)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not update Redis set `{key}`"))?;
-        Ok(())
-    }
-
-    pub(super) async fn redis_srem(&self, key: &str, value: &str) -> Result<()> {
-        let _: i64 = redis::cmd("SREM")
-            .arg(key)
-            .arg(value)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not update Redis set `{key}`"))?;
-        Ok(())
-    }
-
-    pub(super) async fn redis_del(&self, key: &str) -> Result<()> {
-        let _: i64 = redis::cmd("DEL")
-            .arg(key)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .with_context(|| format!("could not delete Redis key `{key}`"))?;
-        Ok(())
-    }
-
-    pub(super) async fn reserve_device_flow(&self, digest: &str) -> Result<bool> {
-        const SCRIPT: &str = r"
-            local now = tonumber(ARGV[1])
-            local member = ARGV[2]
-            redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - 60)
-            if redis.call('ZCARD', KEYS[2]) >= 60 then
-                return -1
-            end
-            redis.call('ZADD', KEYS[2], now, member)
-            redis.call('EXPIRE', KEYS[2], 120)
-            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-            if redis.call('ZCARD', KEYS[1]) >= 1000 then
-                return 0
-            end
-            redis.call('ZADD', KEYS[1], now + 3600, member)
-            redis.call('EXPIRE', KEYS[1], 3600)
-            return 1
-        ";
-        let result: i64 = redis::cmd("EVAL")
-            .arg(SCRIPT)
-            .arg(2)
-            .arg("cfbrouter:v1:device-active")
-            .arg("cfbrouter:v1:device-start-rate")
-            .arg(now())
-            .arg(digest)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .context("could not reserve device enrollment")?;
-        Ok(result == 1)
-    }
-
-    pub(super) async fn release_device_flow(&self, digest: &str) -> Result<()> {
-        let _: i64 = redis::cmd("ZREM")
-            .arg("cfbrouter:v1:device-active")
-            .arg(digest)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .context("could not release device enrollment")?;
-        Ok(())
-    }
-
-    pub(super) async fn set_device_flow_expiry(&self, digest: &str, expires_in: u64) -> Result<()> {
-        let expiry = now() + i64::try_from(expires_in).context("invalid device flow expiry")?;
-        let _: i64 = redis::cmd("ZADD")
-            .arg("cfbrouter:v1:device-active")
-            .arg(expiry)
-            .arg(digest)
-            .query_async(&mut self.inner.redis.clone())
-            .await
-            .context("could not set device flow expiry")?;
-        Ok(())
+    async fn start_session(&self, iss: String, sub: String) -> Result<Response> {
+        let session_id = random_urlsafe(32)?;
+        let csrf = random_urlsafe(32)?;
+        let session = AdminSession {
+            iss,
+            sub,
+            csrf: csrf.clone(),
+            expires_at: now() + SESSION_TTL_SECONDS_I64,
+        };
+        let encoded = serde_json::to_string(&session)?;
+        ensure!(
+            self.insert_record(&session_key(&session_id), &encoded, SESSION_TTL_SECONDS)
+                .await?,
+            "could not allocate admin session"
+        );
+        let mut response = Redirect::to("/admin/").into_response();
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            cookie_header(
+                "cfbrouter_session",
+                &session_id,
+                true,
+                self.inner.secure_cookies,
+                SESSION_TTL_SECONDS_I64,
+            ),
+        );
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            cookie_header(
+                "cfbrouter_csrf",
+                &csrf,
+                false,
+                self.inner.secure_cookies,
+                SESSION_TTL_SECONDS_I64,
+            ),
+        );
+        Ok(response_no_store(response))
     }
 
     pub(super) async fn admin_session(&self, headers: &HeaderMap) -> Result<Option<AdminSession>> {
@@ -624,15 +611,25 @@ impl Auth {
         if decode_canonical(session_id, 32).is_none() {
             return Ok(None);
         }
-        let Some(raw) = self.redis_get(&session_key(session_id)).await? else {
+        let Some(raw) = self.read_record(&session_key(session_id)).await? else {
             return Ok(None);
         };
         let Ok(session) = serde_json::from_str::<AdminSession>(&raw) else {
-            self.redis_del(&session_key(session_id)).await?;
+            self.delete_record(&session_key(session_id)).await?;
             return Ok(None);
         };
+        let provider_matches = match &self.inner.local_password_hash {
+            Some(hash) => {
+                session.iss == "cfbrouter-local" && session.sub == local_session_subject(hash)
+            }
+            None => session.iss == self.oidc()?.config.issuer,
+        };
+        if !provider_matches {
+            self.delete_record(&session_key(session_id)).await?;
+            return Ok(None);
+        }
         if session.expires_at <= chrono::Utc::now().timestamp() {
-            self.redis_del(&session_key(session_id)).await?;
+            self.delete_record(&session_key(session_id)).await?;
             return Ok(None);
         }
         Ok(Some(session))
@@ -662,6 +659,11 @@ impl Auth {
     }
 }
 
+pub(super) fn local_session_subject(password_hash: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, password_hash.as_bytes());
+    format!("local:{}", URL_SAFE_NO_PAD.encode(digest.as_ref()))
+}
+
 pub fn routes(auth: Auth) -> Router {
     let admin_routes = Router::new()
         .route("/api/admin/v1/invitations", post(admin::create_invitation))
@@ -673,20 +675,36 @@ pub fn routes(auth: Auth) -> Router {
         .route("/api/admin/v1/agents/{id}", delete(admin::delete_agent))
         .route_layer(middleware::from_fn_with_state(auth.clone(), admin_guard));
 
-    Router::new()
-        .route("/auth/login", get(oidc::login))
-        .route("/auth/callback", get(oidc::callback))
+    let mut auth_routes = Router::new()
         .route("/auth/logout", post(oidc::logout))
         .route("/_internal/admin-session", get(oidc::admin_session_check))
         .route("/v1/agent/enrollment", post(enrollment::start))
-        .route("/v1/agent/enrollment/poll", post(enrollment::poll))
-        .merge(admin_routes)
-        .with_state(auth)
+        .route("/v1/agent/enrollment/poll", post(enrollment::poll));
+    if auth.inner.local_password_hash.is_some() {
+        auth_routes = auth_routes.route(
+            "/auth/login",
+            get(password::login_page).post(password::login),
+        );
+        auth_routes = auth_routes.route(
+            "/auth/device",
+            get(enrollment::local_device_page).post(enrollment::local_device_approve),
+        );
+    } else {
+        auth_routes = auth_routes
+            .route("/auth/login", get(oidc::login))
+            .route("/auth/callback", get(oidc::callback));
+    }
+    auth_routes.merge(admin_routes).with_state(auth)
 }
 
 pub async fn admin_guard(State(auth): State<Auth>, req: Request, next: Next) -> Response {
     let session = match auth.admin_session(req.headers()).await {
         Ok(Some(session)) => session,
+        Ok(None)
+            if req.method() == Method::GET && matches!(req.uri().path(), "/admin" | "/admin/") =>
+        {
+            return Redirect::to("/auth/login").into_response();
+        }
         Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };

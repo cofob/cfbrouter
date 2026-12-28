@@ -24,6 +24,7 @@
 !crates/agent/config.example.toml
 !deploy/
 !deploy/config.example.toml
+!deploy/local.example.toml
 **/target
 **/node_modules
 **/dist

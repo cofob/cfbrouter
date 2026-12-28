@@ -170,6 +170,7 @@ SPEC
 
 build_backend() {
     cp "$BACKEND_BIN" "$TOPDIR/SOURCES/cfbrouter"
+    cp "$ROOT_DIR/deploy/local.example.toml" "$TOPDIR/SOURCES/local.example.toml"
     cp "$BACKEND_CONFIG" "$TOPDIR/SOURCES/config.example.toml"
     cat >"$TOPDIR/SOURCES/cfbrouter-backend.service" <<'UNIT'
 [Unit]
@@ -208,6 +209,7 @@ Requires: ca-certificates, shadow-utils
 Source0: cfbrouter
 Source1: config.example.toml
 Source2: cfbrouter-backend.service
+Source3: local.example.toml
 
 %description
 Single-process cfbrouter backend service.
@@ -220,6 +222,7 @@ getent passwd cfbrouter >/dev/null || useradd --system --gid cfbrouter --home-di
 install -D -m 0755 %{SOURCE0} %{buildroot}/usr/bin/cfbrouter
 install -D -m 0644 %{SOURCE1} %{buildroot}/usr/share/doc/cfbrouter-backend/config.example.toml
 install -D -m 0644 %{SOURCE2} %{buildroot}/usr/lib/systemd/system/cfbrouter-backend.service
+install -D -m 0644 %{SOURCE3} %{buildroot}/usr/share/doc/cfbrouter-backend/local.example.toml
 install -d -m 0750 %{buildroot}/etc/cfbrouter
 
 %post
@@ -232,6 +235,7 @@ if [ -x /usr/bin/systemctl ]; then /usr/bin/systemctl daemon-reload >/dev/null 2
 /usr/bin/cfbrouter
 %attr(0750,root,cfbrouter) /etc/cfbrouter
 /usr/share/doc/cfbrouter-backend/config.example.toml
+/usr/share/doc/cfbrouter-backend/local.example.toml
 /usr/lib/systemd/system/cfbrouter-backend.service
 SPEC
     rpmbuild --define "_tmppath $WORK_DIR" --define "_dbpath $WORK_DIR/rpmdb" --define "_topdir $TOPDIR" -bb "$TOPDIR/SPECS/cfbrouter-backend.spec"

@@ -2,6 +2,7 @@ mod admin;
 mod api;
 mod auth;
 mod broker;
+mod db;
 mod direct;
 mod hub;
 mod scheduler;
@@ -11,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::DefaultBodyLimit};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{io::IsTerminal, net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::signal;
 
 #[derive(Clone)]
@@ -32,6 +33,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Check,
+    /// Print a salted Argon2id hash of the password read from stdin.
+    HashPassword,
     Serve,
     /// Create a single-use invitation on a trusted server console.
     Invite,
@@ -50,8 +53,10 @@ enum Action {
 #[derive(Deserialize)]
 struct Config {
     server: Server,
+    #[serde(default)]
     storage: Storage,
-    oidc: auth::OidcConfig,
+    oidc: Option<auth::OidcConfig>,
+    admin: Option<auth::PasswordConfig>,
     #[serde(default)]
     direct: Direct,
 }
@@ -64,12 +69,52 @@ struct Server {
     public_url: String,
     listen: SocketAddr,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Storage {
-    #[serde(rename = "redis_url_file")]
-    redis: PathBuf,
-    rabbitmq_url_file: PathBuf,
-    token_hmac_key_file: PathBuf,
+    sqlite_path: Option<PathBuf>,
+    redis_url_file: Option<PathBuf>,
+    rabbitmq_url_file: Option<PathBuf>,
+    token_hmac_key_file: Option<PathBuf>,
+}
+
+impl Storage {
+    async fn connect(&self) -> Result<(db::Db, Option<String>, Vec<u8>)> {
+        let key = self.token_hmac_key_file.as_ref().map(secret).transpose()?;
+        match (&self.redis_url_file, &self.rabbitmq_url_file) {
+            (None, None) => {
+                let file = self
+                    .sqlite_path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from("cfbrouter.sqlite3"));
+                ensure!(
+                    !file.as_os_str().is_empty() && file != std::path::Path::new(":memory:"),
+                    "expected persistent SQLite file"
+                );
+                let db = db::Db::open_sqlite(&file)
+                    .await
+                    .with_context(|| format!("open {}", file.display()))?;
+                let key = if let Some(key) = key {
+                    key.into_bytes()
+                } else {
+                    db.sqlite()?.signing_key().await?
+                };
+                Ok((db, None, key))
+            }
+            (Some(redis), Some(amqp)) => {
+                ensure!(
+                    self.sqlite_path.is_none(),
+                    "choose SQLite or Redis with RabbitMQ"
+                );
+                let key = key.context("token_hmac_key_file is required with Redis")?;
+                let db = redis::Client::open(secret(redis)?)?
+                    .get_connection_manager()
+                    .await?;
+                Ok((db::Db::Redis(db), Some(secret(amqp)?), key.into_bytes()))
+            }
+            _ => anyhow::bail!("configure both redis_url_file and rabbitmq_url_file or neither"),
+        }
+    }
 }
 
 fn secret(path: &PathBuf) -> Result<String> {
@@ -93,23 +138,33 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
-    let cfg: Config = toml::from_str(&std::fs::read_to_string(&cli.config)?)?;
-    let db = redis::Client::open(secret(&cfg.storage.redis)?)?
-        .get_connection_manager()
-        .await?;
-    let amqp = secret(&cfg.storage.rabbitmq_url_file)?;
-    let key = secret(&cfg.storage.token_hmac_key_file)?;
-    ensure!(key.len() >= 32, "HMAC key must contain at least 32 bytes");
-    let auth = auth::Auth::new(
-        cfg.oidc,
-        cfg.server.public_url,
-        key.into_bytes(),
-        db.clone(),
-    )
-    .await?;
+    if matches!(cli.cmd, Action::HashPassword) {
+        let line = if std::io::stdin().is_terminal() {
+            rpassword::prompt_password("Administrator password: ")?
+        } else {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line
+        };
+        println!(
+            "{}",
+            auth::hash_password(line.trim_end_matches(['\r', '\n']))?
+        );
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&cli.config)
+        .with_context(|| format!("read {}", cli.config.display()))?;
+    let cfg: Config =
+        toml::from_str(&text).map_err(|e| anyhow::anyhow!("invalid config: {}", e.message()))?;
+    let (db, amqp, key) = cfg.storage.connect().await?;
+    let auth = auth::Auth::new(cfg.oidc, cfg.admin, cfg.server.public_url, key, db.clone()).await?;
     match cli.cmd {
+        Action::HashPassword => unreachable!(),
         Action::Check => {
-            broker::connect(&amqp).await?.close(200, "check").await?;
+            store::Store::new(db).await?;
+            if let Some(amqp) = amqp {
+                broker::connect(&amqp).await?.close(200, "check").await?;
+            }
             println!("OK");
         }
         Action::Invite => println!("{}", auth.invite().await?),
@@ -135,7 +190,7 @@ async fn main() -> Result<()> {
                 "invalid engine start timeout"
             );
             let app = App {
-                store: store::Store(db),
+                store: store::Store::new(db).await?,
                 hub: hub::Hub::default(),
                 auth,
                 startup: Duration::from_secs(timeout),

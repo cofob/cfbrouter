@@ -11,7 +11,6 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cfbrouter_protocol::FromAgent as Event;
-use redis::AsyncCommands;
 use std::convert::Infallible;
 use tokio::{
     sync::mpsc,
@@ -35,19 +34,9 @@ async fn direct(app: App, h: HeaderMap, input: String, op: &str) -> Api<Response
     }
     let result = run(&app, input, op, &payload).await;
     if result.is_err() {
-        let _ = app
-            .store
-            .0
-            .clone()
-            .hincr::<_, _, _, usize>("cfb:stats", "direct_failed", 1)
-            .await;
+        let _ = app.store.increment_stat("direct_failed").await;
     }
-    let _ = app
-        .store
-        .0
-        .clone()
-        .hincr::<_, _, _, usize>("cfb:stats", "direct", 1)
-        .await;
+    let _ = app.store.increment_stat("direct").await;
     result
 }
 

@@ -149,6 +149,7 @@ build_backend() {
     mkdir -p "$stage/usr/bin" "$stage/usr/share/doc/cfbrouter-backend" \
         "$stage/usr/lib/systemd/system" "$stage/etc/cfbrouter"
     install -m 0755 "$BACKEND_BIN" "$stage/usr/bin/cfbrouter"
+    install -m 0644 "$ROOT_DIR/deploy/local.example.toml" "$stage/usr/share/doc/cfbrouter-backend/local.example.toml"
     install -m 0644 "$BACKEND_CONFIG" \
         "$stage/usr/share/doc/cfbrouter-backend/config.example.toml"
     cat >"$stage/usr/lib/systemd/system/cfbrouter-backend.service" <<'UNIT'

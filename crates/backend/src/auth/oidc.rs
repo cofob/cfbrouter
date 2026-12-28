@@ -11,7 +11,7 @@ use serde_json::Value;
 use url::form_urlencoded;
 
 use super::{
-    AdminSession, Auth, OidcAccessConfig, OidcClientConfig, api_error, clear_cookie_header, cookie,
+    Auth, OidcAccessConfig, OidcClientConfig, api_error, clear_cookie_header, cookie,
     cookie_header, now, random_urlsafe, response_no_store, session_key,
 };
 
@@ -181,7 +181,7 @@ impl Auth {
         let jwks: Jwks = self
             .inner
             .client
-            .get(&self.inner.discovery.jwks_uri)
+            .get(&self.oidc()?.discovery.jwks_uri)
             .send()
             .await
             .context("could not fetch OIDC signing keys")?
@@ -205,7 +205,7 @@ impl Auth {
         let claims: Value =
             serde_json::from_slice(&payload_bytes).context("invalid OIDC ID token claims")?;
         ensure!(
-            claims.get("iss").and_then(Value::as_str) == Some(self.inner.config.issuer.as_str()),
+            claims.get("iss").and_then(Value::as_str) == Some(self.oidc()?.config.issuer.as_str()),
             "OIDC ID token issuer mismatch"
         );
         ensure!(
@@ -252,9 +252,9 @@ impl Auth {
             .and_then(Value::as_str)
             .context("OIDC ID token has no subject")?;
         ensure!(!subject.is_empty(), "OIDC ID token has an empty subject");
-        let roles = role_claims(&claims, &self.inner.config.access)?;
+        let roles = role_claims(&claims, &self.oidc()?.config.access)?;
         Ok(VerifiedClaims {
-            iss: self.inner.config.issuer.clone(),
+            iss: self.oidc()?.config.issuer.clone(),
             sub: subject.to_owned(),
             roles,
         })
@@ -265,15 +265,17 @@ impl Auth {
         client: &ClientSettings,
         params: &[(String, String)],
     ) -> std::result::Result<TokenResponse, TokenError> {
+        let token_endpoint = self
+            .oidc()
+            .map_err(|_| TokenError::Failure)?
+            .discovery
+            .token_endpoint
+            .clone();
         let mut form = params.to_vec();
         if client.auth_method != "client_secret_basic" {
             form.push(("client_id".to_owned(), client.client_id.clone()));
         }
-        let mut request = self
-            .inner
-            .client
-            .post(&self.inner.discovery.token_endpoint)
-            .form(&form);
+        let mut request = self.inner.client.post(&token_endpoint).form(&form);
         match client.auth_method.as_str() {
             "client_secret_basic" => {
                 let secret = client.client_secret.as_deref().ok_or(TokenError::Failure)?;
@@ -294,11 +296,7 @@ impl Auth {
                 if client.auth_method == "client_secret_post" {
                     let secret = client.client_secret.as_deref().ok_or(TokenError::Failure)?;
                     form.push(("client_secret".to_owned(), secret.to_owned()));
-                    request = self
-                        .inner
-                        .client
-                        .post(&self.inner.discovery.token_endpoint)
-                        .form(&form);
+                    request = self.inner.client.post(&token_endpoint).form(&form);
                 }
             }
             _ => return Err(TokenError::Failure),
@@ -318,6 +316,7 @@ impl Auth {
 
 pub(super) async fn login(State(auth): State<Auth>) -> Response {
     let result = async {
+        let provider = auth.oidc()?;
         let state = random_urlsafe(32)?;
         let nonce = random_urlsafe(32)?;
         let verifier = random_urlsafe(32)?;
@@ -330,21 +329,21 @@ pub(super) async fn login(State(auth): State<Auth>) -> Response {
         let value = serde_json::to_string(&transaction)?;
         let key = format!("cfbrouter:v1:oidc-state:{state}");
         ensure!(
-            auth.redis_set_nx(&key, &value, OIDC_STATE_TTL_SECONDS)
+            auth.insert_record(&key, &value, OIDC_STATE_TTL_SECONDS)
                 .await?,
             "could not allocate OIDC state"
         );
 
-        let mut destination = reqwest::Url::parse(&auth.inner.discovery.authorization_endpoint)?;
+        let mut destination = reqwest::Url::parse(&provider.discovery.authorization_endpoint)?;
         destination
             .query_pairs_mut()
             .append_pair("response_type", "code")
-            .append_pair("client_id", &auth.inner.web.client_id)
+            .append_pair("client_id", &provider.web.client_id)
             .append_pair(
                 "redirect_uri",
                 &format!("{}/auth/callback", auth.inner.public_url),
             )
-            .append_pair("scope", &auth.inner.web.scopes.join(" "))
+            .append_pair("scope", &provider.web.scopes.join(" "))
             .append_pair("state", &state)
             .append_pair("nonce", &transaction.nonce)
             .append_pair("code_challenge", &challenge)
@@ -408,12 +407,7 @@ async fn callback_inner(
         "OIDC state cookie mismatch"
     );
     let state_key = format!("cfbrouter:v1:oidc-state:{state}");
-    let mut connection = auth.inner.redis.clone();
-    let transaction_raw: Option<String> = redis::cmd("GETDEL")
-        .arg(state_key)
-        .query_async(&mut connection)
-        .await
-        .context("could not consume OIDC state")?;
+    let transaction_raw = auth.get_del(&state_key).await?;
     let transaction: OidcTransaction = serde_json::from_str(
         transaction_raw
             .as_deref()
@@ -430,23 +424,20 @@ async fn callback_inner(
         ),
         ("code_verifier".to_owned(), transaction.code_verifier),
     ];
+    let web = auth.oidc()?.web.clone();
     let token_response = auth
-        .request_tokens(&auth.inner.web, &params)
+        .request_tokens(&web, &params)
         .await
         .map_err(|_| anyhow!("OIDC token exchange failed"))?;
     let id_token = token_response
         .id_token
         .context("OIDC token response has no ID token")?;
     let claims = auth
-        .verify_id_token(
-            &id_token,
-            &auth.inner.web.client_id,
-            Some(&transaction.nonce),
-        )
+        .verify_id_token(&id_token, &web.client_id, Some(&transaction.nonce))
         .await?;
+    let provider = auth.oidc()?;
     ensure!(
-        claims.roles.iter().any(|role| auth
-            .inner
+        claims.roles.iter().any(|role| provider
             .config
             .access
             .admin
@@ -455,45 +446,7 @@ async fn callback_inner(
         "OIDC user does not have the admin role"
     );
 
-    let session_id = random_urlsafe(32)?;
-    let csrf = random_urlsafe(32)?;
-    let session = AdminSession {
-        iss: claims.iss,
-        sub: claims.sub,
-        csrf: csrf.clone(),
-        expires_at: now() + super::SESSION_TTL_SECONDS_I64,
-    };
-    let encoded = serde_json::to_string(&session)?;
-    ensure!(
-        auth.redis_set_nx(
-            &session_key(&session_id),
-            &encoded,
-            super::SESSION_TTL_SECONDS
-        )
-        .await?,
-        "could not allocate admin session"
-    );
-    let mut response = Redirect::to("/admin/").into_response();
-    response.headers_mut().append(
-        header::SET_COOKIE,
-        cookie_header(
-            "cfbrouter_session",
-            &session_id,
-            true,
-            auth.inner.secure_cookies,
-            super::SESSION_TTL_SECONDS_I64,
-        ),
-    );
-    response.headers_mut().append(
-        header::SET_COOKIE,
-        cookie_header(
-            "cfbrouter_csrf",
-            &csrf,
-            false,
-            auth.inner.secure_cookies,
-            super::SESSION_TTL_SECONDS_I64,
-        ),
-    );
+    let mut response = auth.start_session(claims.iss, claims.sub).await?;
     response.headers_mut().append(
         header::SET_COOKIE,
         clear_cookie_header(OIDC_STATE_COOKIE, true, auth.inner.secure_cookies),
@@ -513,7 +466,7 @@ pub(super) async fn logout(State(auth): State<Auth>, headers: HeaderMap) -> Resp
             auth.csrf_valid(&headers, &session),
             "CSRF validation failed"
         );
-        auth.redis_del(&session_key(session_id)).await?;
+        auth.delete_record(&session_key(session_id)).await?;
         let mut response = StatusCode::NO_CONTENT.into_response();
         response.headers_mut().append(
             header::SET_COOKIE,
@@ -649,28 +602,27 @@ pub(super) async fn device_authorization(
     auth: &Auth,
     nonce: &str,
 ) -> Result<DeviceAuthorizationResponse> {
-    let endpoint = auth
-        .inner
+    let provider = auth.oidc()?;
+    let endpoint = provider
         .config
         .device_authorization_endpoint
         .as_ref()
-        .or(auth.inner.discovery.device_authorization_endpoint.as_ref())
+        .or(provider.discovery.device_authorization_endpoint.as_ref())
         .context("OIDC device authorization endpoint is unavailable")?;
     let mut form = vec![
-        ("client_id".to_owned(), auth.inner.device.client_id.clone()),
-        ("scope".to_owned(), auth.inner.device.scopes.join(" ")),
+        ("client_id".to_owned(), provider.device.client_id.clone()),
+        ("scope".to_owned(), provider.device.scopes.join(" ")),
         ("nonce".to_owned(), nonce.to_owned()),
     ];
     let mut request = auth.inner.client.post(endpoint);
-    match auth.inner.device.auth_method.as_str() {
+    match provider.device.auth_method.as_str() {
         "client_secret_basic" => {
-            let secret = auth
-                .inner
+            let secret = provider
                 .device
                 .client_secret
                 .as_deref()
                 .context("OIDC device client secret is unavailable")?;
-            let username = form_urlencoded::byte_serialize(auth.inner.device.client_id.as_bytes())
+            let username = form_urlencoded::byte_serialize(provider.device.client_id.as_bytes())
                 .collect::<String>();
             let password = form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>();
             let credentials = base64::Engine::encode(
@@ -686,7 +638,7 @@ pub(super) async fn device_authorization(
         "client_secret_post" => {
             form.push((
                 "client_secret".to_owned(),
-                auth.inner
+                provider
                     .device
                     .client_secret
                     .clone()

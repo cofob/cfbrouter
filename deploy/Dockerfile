@@ -38,6 +38,7 @@ COPY --from=desktop-build /source/desktop/target/release/cfbrouter-desktop deskt
 COPY Cargo.toml ./
 COPY crates/agent/config.example.toml crates/agent/
 COPY deploy/config.example.toml deploy/
+COPY deploy/local.example.toml deploy/
 COPY packaging/ packaging/
 RUN bash packaging/build-deb.sh --with-backend --with-desktop \
     && bash packaging/build-rpm.sh --with-backend --with-desktop \
@@ -50,6 +51,7 @@ FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 /var/lib/cfbrouter
 ENV HOME=/var/lib/cfbrouter
+WORKDIR /var/lib/cfbrouter
 USER 10001:10001
 
 FROM runtime AS agent

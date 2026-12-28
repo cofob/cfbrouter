@@ -10,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use redis::AsyncCommands;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,13 +53,7 @@ async fn overview(State(app): State<App>) -> Api<Json<Value>> {
             })
         })
         .collect();
-    let mut stats: HashMap<String, u64> = app
-        .store
-        .0
-        .clone()
-        .hgetall("cfb:stats")
-        .await
-        .map_err(anyhow::Error::from)?;
+    let mut stats: HashMap<String, u64> = app.store.stats().await?;
     for j in app.store.jobs(false).await? {
         let bucket = if matches!(j.status.as_str(), "accepted" | "queued") {
             "queued"

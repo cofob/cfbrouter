@@ -4,6 +4,6 @@
 
 Для интерактивного чата со стримингом и embeddings есть OpenAI-совместимый API. Если свободного ПК нет, он сразу возвращает HTTP 503.
 
-Сервер — один Rust-бинарник со встроенной админкой. Нужны внешние RabbitMQ, Redis, Nginx и OIDC. Агент работает с локальным OpenAI-совместимым движком. Клиент — Python 3.10+.
+Сервер — один Rust-бинарник со встроенной админкой. По умолчанию достаточно SQLite и пароля в TOML. Можно подключить Redis с RabbitMQ, OIDC и Nginx. Агент работает с локальным OpenAI-совместимым движком. Клиент — Python 3.10+.
 
-**Статус — прототип.** [Сборка и сквозной тест](docs/development.md) · [Использование](docs/usage.md) · [Python API](docs/api.md) · [Развёртывание](docs/deployment.md) · [План](PLAN.md)
+[Быстрый старт](docs/deployment.md#быстрый-старт) · [Сборка и сквозной тест](docs/development.md) · [Использование](docs/usage.md) · [Python API](docs/api.md) · [Развёртывание](docs/deployment.md) · [План](PLAN.md)

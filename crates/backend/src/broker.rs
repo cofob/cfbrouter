@@ -44,7 +44,16 @@ pub async fn connect(url: &str) -> Result<Connection> {
     Ok(con)
 }
 
-pub async fn run(url: String, store: Store) {
+pub async fn run(url: Option<String>, store: Store) {
+    let Some(url) = url else {
+        let mut tick = time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(error) = store.cleanup().await {
+                tracing::warn!(%error, "SQLite cleanup failed");
+            }
+        }
+    };
     loop {
         if session(&url, &store).await.is_err() {
             tracing::warn!("Queue connection interrupted, retrying");
@@ -90,7 +99,7 @@ async fn session(url: &str, store: &Store) -> Result<()> {
 }
 
 async fn publish_batch(publisher: &lapin::Channel, store: &Store) -> Result<()> {
-    let mut db = store.0.clone();
+    let mut db = store.redis()?;
     let now = Utc::now().timestamp_millis();
     let keys: Vec<String> = db.zrangebyscore_limit(OUTBOX, 0, now, 0, 32).await?;
     for key in keys {

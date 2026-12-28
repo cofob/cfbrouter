@@ -5,6 +5,10 @@ After=network-online.target
 
 [Service]
 User=cfbrouter
+UMask=0077
+StateDirectory=cfbrouter
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/cfbrouter
 Group=cfbrouter
 ExecStart=/usr/bin/cfbrouter --config /etc/cfbrouter/config.toml serve
 Restart=on-failure
