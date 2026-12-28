@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod control;
+mod motion;
+mod motion_button;
 mod settings;
 mod tray;
 #[cfg(windows)]
@@ -10,7 +12,7 @@ mod updates;
 #[cfg(windows)]
 mod windows_flyout;
 
-use cofob_design_system::{Button, ButtonVariant, Checkbox, TextField, TextFieldState};
+use cofob_design_system::{ButtonVariant, Checkbox, TextField, TextFieldState};
 use control::Update;
 #[cfg(target_os = "macos")]
 use gpui::ActivationPolicy;
@@ -19,6 +21,7 @@ use gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TitlebarOptions,
     Window, WindowBounds, WindowOptions, canvas, div, fill, point, px, rgb, size,
 };
+use motion_button::Button;
 use serde_json::Value;
 use settings::Settings;
 use std::{
@@ -41,7 +44,14 @@ enum Action {
     Quit,
 }
 
+#[derive(PartialEq, Eq)]
+enum SettingsAction {
+    Loading,
+    Saving,
+}
+
 struct Dashboard {
+    motion: motion::Panel,
     url: Entity<TextFieldState>,
     invitation: Entity<TextFieldState>,
     status: control::Status,
@@ -51,7 +61,7 @@ struct Dashboard {
     autostart: bool,
     commands: Sender<Action>,
     settings: Option<Settings>,
-    opening_settings: bool,
+    settings_action: Option<SettingsAction>,
     #[cfg(windows)]
     updater: update_panel::Panel,
 }
@@ -63,40 +73,9 @@ impl Dashboard {
         let (updates, rx) = mpsc::channel();
         let commands = control::start(updates);
         let minimize = tray.is_some();
-        #[cfg(windows)]
-        if minimize {
-            cx.observe_window_activation(window, |this, window, _| {
-                if !window.is_window_active()
-                    && this.status.bound()
-                    && this.settings.is_none()
-                    && !this.opening_settings
-                    && !this.pending
-                {
-                    windows_flyout::hide(window);
-                }
-            })
-            .detach();
-        }
-        let shutdown = commands.clone();
-        window.on_window_should_close(cx, move |window, app| {
-            #[cfg(not(target_os = "macos"))]
-            let _ = app;
-            #[cfg(target_os = "macos")]
-            let _ = window;
-            if minimize {
-                #[cfg(windows)]
-                windows_flyout::hide(window);
-                #[cfg(target_os = "macos")]
-                app.hide();
-                #[cfg(not(any(windows, target_os = "macos")))]
-                window.minimize_window();
-                return false;
-            }
-            shutdown.send(Action::Quit).is_err()
-        });
+        Self::configure_close(window, cx, minimize, commands.clone());
         cx.spawn_in(window, async move |this, cx| {
             let _tray = tray;
-            let mut last_size = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
@@ -107,9 +86,10 @@ impl Dashboard {
                             if matches!(action, Action::Show | Action::Settings) {
                                 #[cfg(windows)]
                                 {
-                                    last_size = None;
                                     windows_flyout::show(window);
                                 }
+                                this.motion.show();
+                                cx.notify();
                                 window.activate_window();
                                 cx.activate(true);
                                 if matches!(action, Action::Settings) {
@@ -120,21 +100,18 @@ impl Dashboard {
                             }
                         }
                         for update in rx.try_iter() {
+                            if let Update::State(state, enabled) = &update
+                                && this.status == *state
+                                && this.autostart == *enabled
+                            {
+                                continue;
+                            }
                             this.receive(update, window, cx);
                             cx.notify();
                         }
                         #[cfg(windows)]
                         if this.updater.poll(&this.commands, &mut this.message) {
                             cx.notify();
-                        }
-                        let dimensions = this.dimensions();
-                        if last_size != Some(dimensions) {
-                            let (w, h) = dimensions;
-                            #[cfg(windows)]
-                            windows_flyout::resize(window, w, h);
-                            #[cfg(not(windows))]
-                            window.resize(size(px(f32::from(w)), px(f32::from(h))));
-                            last_size = Some(dimensions);
                         }
                     })
                     .is_err()
@@ -145,6 +122,7 @@ impl Dashboard {
         })
         .detach();
         Self {
+            motion: motion::Panel::default(),
             url: cx.new(|cx| TextFieldState::new(window, cx)),
             invitation: cx.new(|cx| TextFieldState::new(window, cx)),
             status: control::Status::default(),
@@ -154,10 +132,41 @@ impl Dashboard {
             autostart: false,
             commands,
             settings: None,
-            opening_settings: false,
+            settings_action: None,
             #[cfg(windows)]
             updater: update_panel::Panel::new(),
         }
+    }
+
+    fn configure_close(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        minimize: bool,
+        shutdown: Sender<Action>,
+    ) {
+        #[cfg(windows)]
+        if minimize {
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active()
+                    && this.status.bound()
+                    && this.settings.is_none()
+                    && this.settings_action.is_none()
+                    && !this.pending
+                {
+                    this.dismiss(window, cx);
+                }
+            })
+            .detach();
+        }
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, app| {
+            if minimize {
+                return view
+                    .update(app, |this, cx| this.dismiss(window, cx))
+                    .is_err();
+            }
+            shutdown.send(Action::Quit).is_err()
+        });
     }
 
     fn dimensions(&self) -> (u16, u16) {
@@ -180,7 +189,10 @@ impl Dashboard {
                 self.status = status;
                 self.autostart = enabled;
             }
-            Update::Message(message) => self.message = message,
+            Update::Message(message) => {
+                self.settings_action = None;
+                self.message = message;
+            }
             Update::Code(url, code) if self.pending => self.code = Some((url, code)),
             Update::Login(success) if self.pending => {
                 self.code = None;
@@ -196,10 +208,10 @@ impl Dashboard {
             }
             Update::Code(..) | Update::Login(_) => (),
             Update::Config(value) => {
-                if self.opening_settings {
+                if self.settings_action == Some(SettingsAction::Loading) {
                     self.settings = Some(Settings::from_json(&value, window, cx));
                     self.message.clear();
-                    self.opening_settings = false;
+                    self.settings_action = None;
                 } else {
                     let url = value["server_url"].as_str().unwrap_or_default().to_owned();
                     self.url
@@ -207,6 +219,7 @@ impl Dashboard {
                 }
             }
             Update::Saved => {
+                self.settings_action = None;
                 self.settings = None;
                 self.message = "Settings saved.".into();
             }
@@ -215,10 +228,10 @@ impl Dashboard {
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
-        if self.pending || self.settings.is_some() {
+        if self.pending || self.settings_action.is_some() || self.settings.is_some() {
             return;
         }
-        self.opening_settings = true;
+        self.settings_action = Some(SettingsAction::Loading);
         self.message = "Loading settings…".into();
         let _ = self.commands.send(Action::Settings);
         cx.notify();
@@ -267,17 +280,21 @@ impl Dashboard {
         } else {
             Tone::Neutral
         };
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(StatusIndicator::new(state.label.clone()).tone(tone));
+        let mut panel = div().flex().flex_col().gap_2().child(motion::enter(
+            div().child(
+                StatusIndicator::new(state.label.clone())
+                    .tone(tone)
+                    .animated(!state.active_attempt.is_empty()),
+            ),
+            format!("state-{}", state.label),
+        ));
         if !state.active_attempt.is_empty() {
-            panel = panel.child(
+            panel = panel.child(motion::enter(
                 div()
                     .text_sm()
                     .child(format!("Task  {}", state.active_attempt)),
-            );
+                format!("task-{}", state.active_attempt),
+            ));
         }
         let models = if state.warm.is_empty() {
             "No models loaded".to_owned()
@@ -289,12 +306,14 @@ impl Dashboard {
         } else {
             self.button("pause", "Pause", Action::Pause)
         };
-        panel.child(div().text_sm().child(models)).child(
-            div().flex().gap_2().child(toggle).child(
-                self.button("stop", "Stop now", Action::Stop)
-                    .disabled(!state.running),
-            ),
-        )
+        panel
+            .child(motion::enter(div().text_sm().child(models.clone()), models))
+            .child(
+                div().flex().gap_2().child(toggle).child(
+                    self.button("stop", "Stop now", Action::Stop)
+                        .disabled(!state.running),
+                ),
+            )
     }
 
     fn setup(&self, cx: &mut Context<Self>) -> Div {
@@ -358,26 +377,30 @@ impl Dashboard {
         panel
     }
 
-    fn settings_buttons(cx: &mut Context<Self>) -> Div {
+    fn settings_buttons(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .gap_2()
             .child(
-                Button::new("save", "Save settings").on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(settings) = &this.settings {
-                        match settings.value(cx) {
-                            Ok(value) => {
-                                this.message = "Saving settings…".into();
-                                let _ = this.commands.send(Action::Save(value));
+                Button::new("save", "Save settings")
+                    .loading(self.settings_action == Some(SettingsAction::Saving))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(settings) = &this.settings {
+                            match settings.value(cx) {
+                                Ok(value) => {
+                                    this.settings_action = Some(SettingsAction::Saving);
+                                    this.message = "Saving settings…".into();
+                                    let _ = this.commands.send(Action::Save(value));
+                                }
+                                Err(message) => this.message = message,
                             }
-                            Err(message) => this.message = message,
                         }
-                    }
-                    cx.notify();
-                })),
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("cancel", "Cancel")
+                    .disabled(self.settings_action == Some(SettingsAction::Saving))
                     .variant(ButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings = None;
@@ -389,13 +412,18 @@ impl Dashboard {
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.motion.resize(self.dimensions(), window, cx);
         let mut panel = div().size_full().flex().flex_col().gap_3().p_4();
         let mut body = div().flex().flex_col().gap_3();
         if let Some(settings) = &self.settings {
-            panel = panel.child(div().text_2xl().child("Settings"));
-            body = body.child(self.preferences());
-            if self.status.bound() {
+            panel = panel
+                .child(div().text_xl().child("Settings"))
+                .child(settings.tabs(cx));
+            if settings.general() {
+                body = body.child(self.preferences());
+            }
+            if settings.general() && self.status.bound() {
                 body = body
                     .child(
                         div()
@@ -415,6 +443,7 @@ impl Render for Dashboard {
                     .child(
                         Button::new("settings", "Settings")
                             .variant(ButtonVariant::Secondary)
+                            .loading(self.settings_action == Some(SettingsAction::Loading))
                             .disabled(self.pending)
                             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                     ),
@@ -427,10 +456,20 @@ impl Render for Dashboard {
                 body.child(self.setup(cx)).child(self.preferences())
             };
         }
-        let id = if self.settings.is_some() {
-            "settings-scroll"
+        let id = self
+            .settings
+            .as_ref()
+            .map_or_else(|| "dashboard-scroll".to_owned(), Settings::scroll_id);
+        let page = if self.settings.is_some() {
+            id.clone()
+        } else if self.status.bound() {
+            "connected".into()
+        } else if self.code.is_some() {
+            "verification".into()
+        } else if self.pending {
+            "connecting".into()
         } else {
-            "dashboard-scroll"
+            "setup".into()
         };
         panel = panel.child(
             div()
@@ -438,16 +477,32 @@ impl Render for Dashboard {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(body),
+                .child(motion::enter(body, page)),
         );
         if !self.message.is_empty() {
-            panel = panel.child(self.message.clone());
+            let mut notice = div().flex().gap_2().items_center();
+            if self.pending {
+                notice = notice.child(
+                    cofob_design_system::Spinner::new("connecting-spinner").decorative(true),
+                );
+            }
+            panel = panel.child(motion::enter(
+                notice.child(self.message.clone()),
+                format!("notice-{}", self.message),
+            ));
         }
-        if self.settings.is_some() {
-            panel.child(Self::settings_buttons(cx))
+        let footer = if self.settings.is_some() {
+            self.settings_buttons(cx)
         } else {
-            panel.child(self.button("quit", "Quit cfbrouter", Action::Quit))
-        }
+            div()
+                .flex()
+                .flex_col()
+                .child(self.button("quit", "Quit cfbrouter", Action::Quit))
+        };
+        self.motion.render(panel.child(motion::enter(
+            footer,
+            format!("footer-{}", self.settings.is_some()),
+        )))
     }
 }
 
@@ -490,6 +545,7 @@ fn main() {
             }
         }
         cofob_design_system::init(cx);
+        cx.set_reduce_motion(motion::reduced());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

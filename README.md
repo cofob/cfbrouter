@@ -4,6 +4,8 @@ Use your gaming PC for LLM jobs while you’re away. Queue work from a Python ap
 
 ![cfbrouter dashboard showing queued jobs, completed requests and available agents](docs/dashboard.png)
 
+[See the desktop app and more screenshots](docs/screenshots.md)
+
 ## Quick start
 
 Try it on one Linux PC with a local OpenAI-compatible inference engine. [Download the server and desktop agent](https://github.com/cofob/cfbrouter/releases) and put the server binary on your PATH.

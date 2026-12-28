@@ -4,17 +4,45 @@ To run from source, follow the [build instructions](development.md).
 
 ## Connect a PC
 
-1. Install `cfbrouter-agent` and `cfbrouter-desktop` in the same directory. For a server without a desktop or for installation over SSH, see [Headless agent](deployment.md#headless-agent).
-2. Open cfbrouter and choose **Settings**. Enter the server URL. Keep the `user` idle policy on a workstation. Adjust the idle time, CPU and GPU limits, sampling window, and minimum free memory as needed.
-3. Under **Profiles**, choose **Add profile**. Enter a unique ID, model name, operation, resource group, engine URL, and executable. Supply arguments as a JSON array, such as `["serve","local-chat","--host","127.0.0.1","--port","8000"]` for `vllm`. Use a JSON object for environment variables. If the engine requires a bearer token, supply the path to its token file. See the [example profile](../crates/agent/config.example.toml).
-4. For chat, use `chat.completions`. For embeddings, add another profile with a different ID, set its operation to `embeddings`, and disable streaming. Give profiles that share a GPU the same resource group. Use `gpu-0` for the first NVIDIA card. The agent reads GPU load through `nvidia-smi`. Choose **Save settings**.
-5. Connect from the dashboard. Scan the QR code on your phone or open the link on your PC. Compare the codes on both screens and approve enrollment with the admin password or OIDC. If you have an invitation, supply the path to the single-use invitation file instead. Enable autostart if you want the app to run when you sign in.
+1. Download the matching [release](https://github.com/cofob/cfbrouter/releases). On Windows, use the EXE or MSI. On Linux, install the agent and desktop packages together. On macOS 14 or later, choose the `arm64` ZIP for Apple Silicon or `x86_64` for Intel and move `cfbrouter.app` to Applications. The Mac app includes the command-line agent. The bundle is ad hoc signed and has no Apple notarization. For a machine without a desktop, see [Headless agent](deployment.md#headless-agent).
+2. Open **Settings → General**. Enter the cfbrouter server URL. Keep the **User** idle policy on a workstation. Set limits under **Resources**.
+3. Go to **Models → Add profile**. Choose a provider below. Enter a unique profile ID and the model name your client will request. Set the resource group to `gpu-0` for the first GPU. Profiles sharing a GPU should use the same group. Create a separate profile for embeddings.
+4. Choose **Save settings**, then **Connect**. Open the link in your browser or scan the QR code on another device. Compare the device codes and approve the connection. For unattended enrollment, select a single-use invitation file instead.
+5. On Windows, left-click the tray icon for the compact status panel and right-click for the menu. On macOS, use the cfbrouter icon in the menu bar. Enable **Start cfbrouter at sign-in** if you want automatic startup.
 
-You can reopen **Settings** from the app or tray after enrollment. The agent uses `~/.config/cfbrouter/agent.toml` on Linux or `%APPDATA%\cfbrouter\agent.toml` on Windows by default. If you edit TOML manually, restart the agent. Keep the server URL consistent with the registration. See [Headless agent](deployment.md#headless-agent) for URL precedence and CLI controls.
+See the [desktop and dashboard screenshots](screenshots.md).
+
+### Ollama
+
+Install Ollama on Windows, Linux or macOS and download the model first. Start Ollama and check its model list with `ollama list`. Select **Ollama** and copy the model name, including any tag. The default local server is `http://127.0.0.1:11434`. Use the server root without `/v1`. The app supplies the API paths and controls model loading.
+
+### LM Studio on macOS
+
+Download a model in LM Studio and start its local server. Choose **LM Studio** in the Mac app. Use the model key from the server's model list and keep the default `http://127.0.0.1:1234` unless you changed the port. Use a server supporting LM Studio's v1 model management API. If it requires an API token, set **Local bearer token file** to a file readable only by your user.
+
+### Custom OpenAI-compatible server
+
+Select **Custom**. Enter the local base URL, executable and startup arguments. For example, use `vllm` with `["serve","local-chat","--host","127.0.0.1","--port","8000"]` and set the readiness path to `/health`. Use a JSON object for environment variables. Set an optional stop command if the engine needs a shutdown hook. See the [example profile](../crates/agent/config.example.toml).
+
+### Resource limits and startup
+
+The default configuration file locations are listed below.
+
+| System | Configuration |
+| --- | --- |
+| Linux | `~/.config/cfbrouter/agent.toml` |
+| macOS | `~/Library/Application Support/cfbrouter/agent.toml` |
+| Windows | `%APPDATA%\cfbrouter\agent.toml` |
+
+If you edit TOML manually, restart the agent. Keep the server URL consistent with the registration. See [Headless agent](deployment.md#headless-agent) for URL precedence and CLI controls.
+
+The Windows and Linux GPU check uses `nvidia-smi`. The Mac agent reads GPU utilization through IOKit and uses available system memory for the shared memory budget on Apple Silicon. When the required GPU reading is unavailable, the agent waits. Turn off **Require GPU** for a CPU-only profile.
 
 By default, the agent waits for 15 minutes without user input and for low system load. Linux needs idle time data from logind or `xprintidle` under X11. Without that data a workstation stays unavailable for inference. A request starts the model, which stays loaded for five minutes after the last request. When you return to your PC, the active request gets up to 30 seconds to finish.
 
 Choose **Pause** to stop accepting work. To interrupt a request and free the GPU immediately, choose **Stop now** from the tray or app. Choose **Resume** to accept work again.
+
+The desktop app reads the system animation preference at startup on Windows, macOS and GNOME. Restart the app after changing that preference. Reduced motion skips panel transitions, button movement and status pulses.
 
 On Windows, **Check for updates** is off by default. Enable it during setup or in **Settings** for daily checks on GitHub Releases while the app runs. **Check now** runs one check without changing your preference. Stable builds offer newer stable releases. Release candidates can also offer newer candidates. A Windows prompt asks before installation. If you accept, the app downloads the MSI and checks its digest, release tag and GitHub workflow against the signed attestation. A failed check blocks installation. After a successful check, the app starts Windows Installer and shuts down the agent.
 

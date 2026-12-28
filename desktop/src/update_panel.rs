@@ -1,8 +1,9 @@
+use crate::motion_button::Button;
 use crate::{
     Action,
     updates::{self, Command, Event},
 };
-use cofob_design_system::{Button, Checkbox};
+use cofob_design_system::Checkbox;
 use gpui::{Div, ParentElement as _, Styled as _, div};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -92,7 +93,7 @@ impl Panel {
             let tag = tag.clone();
             group = group.child(
                 Button::new("install", format!("Install {tag} and close cfbrouter"))
-                    .disabled(self.installing)
+                    .loading(self.installing)
                     .on_click(move |_, _, _| {
                         let _ = install.send(Command::Install(tag.clone()));
                     }),

@@ -66,29 +66,6 @@ pub fn create(tx: Sender<Action>) -> Option<tray_icon::TrayIcon> {
     }
     #[cfg(windows)]
     let click_tx = tx.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        if let Some((_, action)) = actions.iter().find(|(id, _)| id == &event.id) {
-            let _ = tx.send(action.clone());
-        }
-    }));
-
-    #[cfg(windows)]
-    {
-        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-
-        TrayIconEvent::set_event_handler(Some(move |event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                let _ = click_tx.send(Action::Show);
-            }
-        }));
-    }
 
     let mut pixels = Vec::new();
     for y in 0..32 {
@@ -120,5 +97,30 @@ pub fn create(tx: Sender<Action>) -> Option<tray_icon::TrayIcon> {
     let builder = builder.with_menu_on_left_click(false);
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_as_template(true);
-    builder.build().ok()
+    let tray = builder.build().ok()?;
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        if let Some((_, action)) = actions.iter().find(|(id, _)| id == &event.id) {
+            let _ = tx.send(action.clone());
+        }
+    }));
+
+    #[cfg(windows)]
+    {
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                let _ = click_tx.send(Action::Show);
+            }
+        }));
+    }
+
+    Some(tray)
 }

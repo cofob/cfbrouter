@@ -72,6 +72,17 @@ desktop/target/release/cfbrouter-desktop
 
 On Windows, put both `.exe` files in the same directory. [Configure a local profile](usage.md#connect-a-pc) on first launch.
 
+On macOS, install the Xcode command line tools. To package a native app for the current machine, run the following commands. The verification step starts an AppKit status item in the logged-in user session.
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=14.0
+cargo build --locked --release -p cfbrouter-agent
+cargo build --locked --release --manifest-path desktop/Cargo.toml
+packaging/build-macos.sh
+```
+
+The script verifies the ad hoc signature and launches the CLI and the native tray test from a fresh extraction. GitHub Actions repeats this on Apple Silicon and Intel. Developer ID signing and Apple notarization are separate from GitHub build attestations.
+
 ## Build packages locally
 
 On x86-64 Linux, Docker builds the server, agent, and desktop app on Debian 13. The build writes three DEB and three RPM files to `dist/`. Install matching versions of the agent and desktop app on a workstation. A headless GPU host needs only the agent package.
@@ -125,7 +136,7 @@ git push origin v0.1.0-rc.1
 
 - A `vX.Y.Z-rc.N` tag runs checks, publishes to GHCR, and creates a GitHub prerelease. The Python package version is `X.Y.ZrcN`. The last numeric field in the MSI version is `100 × Z + N` for a release candidate and `100 × Z + 99` for a stable release. This lets Windows Installer upgrade a release candidate to the stable version.
 - A `vX.Y.Z` tag also publishes `cfbrouter` to PyPI through Trusted Publishing. Before the first stable tag, register a publisher for this repository, the `release.yml` workflow, and the `pypi` GitHub environment. The Rust crates stay unpublished.
-- The `cfbrouter-backend` and `cfbrouter-agent` Docker images use the tested binaries. GHCR stores Linux and Windows packages as `cfbrouter-linux` and `cfbrouter-windows` OCI artifacts. CI downloads them again after upload and verifies their SHA-256 checksums. GitHub Releases includes the installers, two static musl archives, the Python package, and `SHA256SUMS`. GitHub attests these files together. The release also includes the detached Sigstore bundle `cfbrouter.sigstore.json` for the Windows updater.
+- The `cfbrouter-backend` and `cfbrouter-agent` Docker images use the tested binaries. GHCR stores the installer archives as `cfbrouter-linux`, `cfbrouter-windows` and `cfbrouter-macos` OCI artifacts. CI downloads them again after upload and verifies their SHA-256 checksums. GitHub Releases includes the installers, both Mac app ZIPs, two static musl archives, the Python package, and `SHA256SUMS`. GitHub attests these files together. The release also includes the detached Sigstore bundle `cfbrouter.sigstore.json` for the Windows updater.
 
 Download the release files into one directory. Verify the origin of the checksum manifest, then check every file against it.
 

@@ -22,7 +22,7 @@ pub enum Update {
     Quit,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Status {
     pub paused: bool,
     pub label: String,
