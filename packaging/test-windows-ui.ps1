@@ -8,12 +8,24 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class SetupDialog {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string className, string title);
+    private delegate bool EnumCallback(IntPtr hwnd, IntPtr param);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumCallback callback, IntPtr param);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    public static IntPtr Button(uint processId, string caption) {
+        IntPtr button = IntPtr.Zero;
+        EnumWindows((window, _) => {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == processId)
+                button = FindWindowEx(window, IntPtr.Zero, "Button", caption);
+            return button == IntPtr.Zero;
+        }, IntPtr.Zero);
+        return button;
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
-    [DllImport("user32.dll")]
-    public static extern void SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")]
     public static extern bool PostMessageW(IntPtr window, int message, int w, int l);
     [DllImport("user32.dll")]
@@ -26,14 +38,8 @@ public static class SetupDialog {
 function Find-SetupButton([string]$Caption) {
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
     while ([DateTime]::UtcNow -lt $deadline -and !$process.HasExited) {
-        $window = [SetupDialog]::FindWindow($null, 'cfbrouter Setup')
-        if ($window -ne 0) {
-            $button = [SetupDialog]::FindWindowEx($window, 0, 'Button', $Caption)
-            if ($button -ne 0) {
-                [SetupDialog]::SetForegroundWindow($window)
-                return $button
-            }
-        }
+        $button = [SetupDialog]::Button($process.Id, $Caption)
+        if ($button -ne 0) { return $button }
         Start-Sleep -Milliseconds 150
     }
     throw "Missing setup button $Caption"
@@ -49,6 +55,7 @@ foreach ($cancel in @($true, $false)) {
     $process = Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$msi`" /norestart /l*v `"$log`""
     try {
         $null = Find-SetupButton '&Install'
+        Write-Host "Installation awaiting user confirmation (cancel=$cancel)"
         if (Test-Path $desktop) { throw 'Installed without confirmation' }
         if ($cancel) {
             Invoke-SetupButton 'Cancel'
@@ -66,7 +73,7 @@ foreach ($cancel in @($true, $false)) {
         }
         if ((Test-Path $desktop) -eq $cancel) { throw 'Unexpected installation state' }
     } catch {
-        Get-Content $log -Tail 55
+        Get-Content $log -Tail 65
         throw
     }
 }

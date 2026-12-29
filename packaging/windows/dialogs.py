@@ -100,16 +100,16 @@ button("ConfirmInstall", "Install", 166, "&Install", "Cancel", "Return")
 button("ConfirmInstall", "Cancel", 238, "Cancel", "Install", "Exit")
 
 dialog(
-    "Maintenance",
+    "ConfirmRepair",
     "Repair cfbrouter?",
     "cfbrouter is already installed. Repair restores the application files and the Start menu shortcut.",
     "Repair",
     "Repair",
     "Cancel",
 )
-button("Maintenance", "Repair", 166, "&Repair", "Cancel", "Return")
-events.append(("Maintenance", "Repair", "Reinstall", "ALL", "1", 1))
-button("Maintenance", "Cancel", 238, "Cancel", "Repair", "Exit")
+button("ConfirmRepair", "Repair", 166, "&Repair", "Cancel", "Return")
+events.append(("ConfirmRepair", "Repair", "Reinstall", "ALL", "1", 1))
+button("ConfirmRepair", "Cancel", 238, "Cancel", "Repair", "Exit")
 
 dialog(
     "Progress",
@@ -150,13 +150,37 @@ controls.append(
 button("Complete", "Finish", 238, "&Finish", "OpenApp", "Return")
 events.append(("Complete", "Finish", "DoAction", "StartDesktop", "OpenAfterSetup", 1))
 
-table(
-    "TextStyle",
-    "TextStyle FaceName Size Color StyleBits",
-    "s72 l32 i2 I4 I2",
-    "TextStyle",
-    [("Normal", "Segoe UI", 9, "", 0), ("Heading", "Segoe UI", 13, "", 1)],
+# Windows Installer needs an error dialog to initialize full UI. It chooses
+# which buttons to display and lays them out according to the message type.
+dialogs.append(
+    ("SetupError", 50, 50, 320, 130, 65539, "cfbrouter Setup", "ErrorText", "", "")
 )
+controls.append(("SetupError", "ErrorText", "Text", 15, 15, 290, 76, 3, "", "", "", ""))
+for outcome in ("Abort", "Cancel", "Ignore", "No", "Ok", "Retry", "Yes"):
+    controls.append(
+        ("SetupError", outcome, "PushButton", 125, 100, 70, 18, 3, "", outcome, "", "")
+    )
+    events.append(("SetupError", outcome, "EndDialog", "Error" + outcome, "1", 1))
+
+# Seed dialog identifiers before IDT import. libmsi can assign reused string
+# IDs out of order during import, which Windows rejects with error 2211.
+insert("Property", "Property Value", "'ErrorDialog', 'SetupError'")
+insert("Property", "Property Value", "'DefaultUIFont', 'Normal'")
+insert("Property", "Property Value", "'OpenAfterSetup', '1'")
+# Type 18 runs the installed executable. Async + Continue lets setup exit immediately.
+insert("CustomAction", "Action Type Source", "'StartDesktop', 210, 'DesktopExe'")
+for action, condition, sequence in [
+    ("ConfirmInstall", "NOT Installed", 1250),
+    ("ConfirmRepair", "Installed AND NOT REMOVE AND NOT REINSTALL", 1251),
+    ("Progress", "1", 1280),
+    ("Complete", "NOT REMOVE", -1),
+]:
+    insert(
+        "InstallUISequence",
+        "Action Condition Sequence",
+        f"'{action}', 'UILevel = 5 AND ({condition})', {sequence}",
+    )
+
 table(
     "Dialog",
     "Dialog HCentering VCentering Width Height Attributes Title Control_First Control_Default Control_Cancel",
@@ -167,14 +191,14 @@ table(
 table(
     "Control",
     "Dialog_ Control Type X Y Width Height Attributes Property Text Control_Next Help",
-    "s72 s50 s20 i2 i2 i2 i2 I4 S50 L0 S50 L50",
+    "s72 s50 s20 i2 i2 i2 i2 I4 S72 L0 S50 L50",
     "Dialog_ Control",
     controls,
 )
 table(
     "ControlEvent",
     "Dialog_ Control_ Event Argument Condition Ordering",
-    "s72 s50 s50 L255 S255 I2",
+    "s72 s50 s50 s255 S255 I2",
     "Dialog_ Control_ Event Argument Condition",
     events,
 )
@@ -185,20 +209,11 @@ table(
     "Dialog_ Control_ Event",
     [("Progress", "Bar", "SetProgress", "Progress")],
 )
-table("CheckBox", "Property Value", "s72 L64", "Property", [("OpenAfterSetup", "1")])
-
-insert("Property", "Property Value", "'DefaultUIFont', 'Normal'")
-insert("Property", "Property Value", "'OpenAfterSetup', '1'")
-# Type 18 runs the installed executable. Async + Continue lets setup exit immediately.
-insert("CustomAction", "Action Type Source", "'StartDesktop', 210, 'DesktopExe'")
-for action, condition, sequence in [
-    ("ConfirmInstall", "NOT Installed", 1250),
-    ("Maintenance", "Installed AND NOT REMOVE AND NOT REINSTALL", 1251),
-    ("Progress", "1", 1280),
-    ("Complete", "NOT REMOVE", -1),
-]:
-    insert(
-        "InstallUISequence",
-        "Action Condition Sequence",
-        f"'{action}', 'UILevel = 5 AND ({condition})', {sequence}",
-    )
+table("CheckBox", "Property Value", "s72 S64", "Property", [("OpenAfterSetup", "1")])
+table(
+    "TextStyle",
+    "TextStyle FaceName Size Color StyleBits",
+    "s72 s32 i2 I4 I2",
+    "TextStyle",
+    [("Normal", "Segoe UI", 9, "", 0), ("Heading", "Segoe UI", 13, "", 1)],
+)
