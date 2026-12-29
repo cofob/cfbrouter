@@ -87,6 +87,8 @@ pub fn enter(element: Div, key: String) -> AnyElement {
 
 #[derive(Default)]
 pub struct Panel {
+    #[cfg(windows)]
+    placement: std::rc::Rc<std::cell::Cell<crate::windows_flyout::Placement>>,
     generation: u64,
     last_size: Option<gpui::Size<gpui::Pixels>>,
     closing: bool,
@@ -101,8 +103,9 @@ impl Panel {
             // SetWindowPos synchronously delivers WM_SIZE. GPUI must have released
             // the window borrow before its resize callback updates the viewport.
             let view = window.window_handle();
+            let placement = self.placement.clone();
             cx.spawn(async move |cx| {
-                crate::windows_flyout::resize(view, w, h, cx);
+                crate::windows_flyout::resize(view, w, h, &placement, cx);
             })
             .detach();
         }

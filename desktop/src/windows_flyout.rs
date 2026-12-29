@@ -11,10 +11,10 @@ use windows_sys::Win32::{
         HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         Shell::{ABE_LEFT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA, SHAppBarMessage},
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
-            LoadImageW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-            SendMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
-            WM_SETICON, WS_CAPTION, WS_SYSMENU,
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, GetWindowRect, ICON_BIG, ICON_SMALL,
+            IMAGE_ICON, LR_SHARED, LoadImageW, SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+            ShowWindow, WM_SETICON, WS_CAPTION, WS_SYSMENU,
         },
     },
 };
@@ -80,10 +80,48 @@ fn frame(hwnd: HWND, width: i32, height: i32, dpi: u32) -> (i32, i32) {
     (rect.right - rect.left, rect.bottom - rect.top)
 }
 
-pub fn resize(view: gpui::AnyWindowHandle, width: u16, height: u16, cx: &mut gpui::AsyncApp) {
+#[derive(Clone, Copy, Default)]
+pub struct Placement {
+    applied: Option<(i32, i32)>,
+    preferred: Option<(i32, i32)>,
+}
+
+impl Placement {
+    // Keep the user's choice even if a taller page temporarily has to move up.
+    fn observe(&mut self, current: (i32, i32)) {
+        if self.applied.is_some_and(|last| last != current) {
+            self.preferred = Some(current);
+        }
+    }
+
+    fn fit(&mut self, tray: (i32, i32), limits: RECT) -> (i32, i32) {
+        let (x, y) = self.preferred.unwrap_or(tray);
+        let origin = (
+            x.clamp(limits.left, limits.right),
+            y.clamp(limits.top, limits.bottom),
+        );
+        self.applied = Some(origin);
+        origin
+    }
+}
+
+pub fn resize(
+    view: gpui::AnyWindowHandle,
+    width: u16,
+    height: u16,
+    state: &std::cell::Cell<Placement>,
+    cx: &mut gpui::AsyncApp,
+) {
     let Ok(Some(hwnd)) = view.update(cx, |_, window, _| handle(window)) else {
         return;
     };
+    let mut placement = state.get();
+    let mut current = RECT::default();
+    // SAFETY: GPUI owns the live HWND and current points at writable storage.
+    if unsafe { GetWindowRect(hwnd, &raw mut current) } == 0 {
+        return;
+    }
+    placement.observe((current.left, current.top));
     let mut bar = APPBARDATA {
         cbSize: size_of::<APPBARDATA>().try_into().expect("APPBARDATA size"),
         ..Default::default()
@@ -97,7 +135,9 @@ pub fn resize(view: gpui::AnyWindowHandle, width: u16, height: u16, cx: &mut gpu
     // SAFETY: Both out parameters have the documented sizes. If the taskbar
     // cannot be located, use the monitor that already contains this window.
     let dpi = unsafe {
-        let display = if SHAppBarMessage(ABM_GETTASKBARPOS, &raw mut bar) == 0 {
+        let display = if placement.preferred.is_some()
+            || SHAppBarMessage(ABM_GETTASKBARPOS, &raw mut bar) == 0
+        {
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
         } else {
             MonitorFromRect(&raw const bar.rc, MONITOR_DEFAULTTONEAREST)
@@ -132,16 +172,56 @@ pub fn resize(view: gpui::AnyWindowHandle, width: u16, height: u16, cx: &mut gpu
     } else {
         bottom - height - margin
     };
+    let (x, y) = placement.fit(
+        (x, y),
+        RECT {
+            left,
+            top,
+            right: right - width,
+            bottom: bottom - height,
+        },
+    );
     // SAFETY: The HWND is live. Changing views must not take focus from another app.
-    unsafe {
+    let moved = unsafe {
         SetWindowPos(
             hwnd,
             std::ptr::null_mut(),
-            x.clamp(left, right - width),
-            y.clamp(top, bottom - height),
+            x,
+            y,
             width,
             height,
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-        );
+        )
+    };
+    if moved != 0 {
+        state.set(placement);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Placement, RECT};
+
+    #[test]
+    fn follows_tray_until_dragged_then_restores_the_chosen_position() {
+        let mut placement = Placement::default();
+        let bounds = RECT {
+            left: -1920,
+            top: 0,
+            right: 1400,
+            bottom: 600,
+        };
+        placement.observe((500, 300));
+        assert_eq!(placement.fit((1380, 580), bounds), (1380, 580));
+        placement.observe((1380, 580));
+        assert_eq!(placement.fit((1360, 490), bounds), (1360, 490));
+        placement.observe((-900, 520));
+        let tall_page = RECT {
+            bottom: 400,
+            ..bounds
+        };
+        assert_eq!(placement.fit((1380, 390), tall_page), (-900, 400));
+        placement.observe((-900, 400));
+        assert_eq!(placement.fit((1360, 490), bounds), (-900, 520));
     }
 }

@@ -8,7 +8,7 @@ To run from source, follow the [build instructions](development.md).
 2. Open cfbrouter. The setup wizard appears when you have no model profiles. Enter the server URL and choose **Connect**. Open the link in your browser or scan the QR code, compare the codes and approve the connection. For unattended enrollment, enter the path to a single-use invitation file. You can also **Choose models first** and connect later.
 3. Select the local models you want to share. Check the **Chat** or **Embeddings** choice for each model. Turn off **Require GPU** for CPU-only workloads. Your clients should use the exact model names shown here, including tags.
 4. Keep **User** on a workstation. Check the idle time and load limits. Choose **Finish setup** to save the profiles.
-5. On Windows, left-click the tray icon for the compact status panel and right-click for the menu. Closing the window hides it in the tray. Choose **Quit cfbrouter** to exit. On macOS, use the cfbrouter icon in the menu bar. Enable **Start cfbrouter at sign-in** if you want automatic startup.
+5. On Windows, left-click the tray icon for the compact status panel and right-click for the menu. Drag the title bar to move the window. It keeps your chosen position as you move between setup steps during this session. Closing the window hides it in the tray. Choose **Quit cfbrouter** to exit. On macOS, use the cfbrouter icon in the menu bar. Enable **Start cfbrouter at sign-in** if you want automatic startup.
 
 See the [desktop and dashboard screenshots](screenshots.md).
 
