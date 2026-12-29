@@ -17,6 +17,9 @@
 !desktop/
 !desktop/src/
 !desktop/src/**/*.rs
+!desktop/build.rs
+!desktop/src/windows.rc
+!desktop/src/cfbrouter.ico
 !desktop/Cargo.toml
 !desktop/Cargo.lock
 !packaging/

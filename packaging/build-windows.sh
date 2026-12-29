@@ -21,8 +21,10 @@ mkdir -p "$output"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp "$input/cfbrouter-agent.exe" "$input/cfbrouter-desktop.exe" "$root/packaging/windows/"* "$work/"
+cp "$root/desktop/src/cfbrouter.ico" "$work/"
 cd "$work"
 wixl -a x64 -D "Version=$major.$minor.$build" -o cfbrouter.msi cfbrouter.wxs
+python3 dialogs.py
 mkdir extracted
 msiextract -C extracted cfbrouter.msi
 for name in cfbrouter-agent.exe cfbrouter-desktop.exe; do

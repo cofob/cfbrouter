@@ -119,13 +119,13 @@ Copy-Item target/release/cfbrouter-agent.exe, desktop/target/release/cfbrouter-d
 Copy the `windows-bin` directory to the repository root on Ubuntu 24.04. GNOME msitools builds a per-user MSI. The NSIS installer bundles that same MSI. Both installers go to `dist/`.
 
 ```sh
-sudo apt-get install wixl msitools nsis
+sudo apt-get install wixl msitools nsis python3
 packaging/build-windows.sh
 ```
 
 ## Releases
 
-CI checks pull requests and `main`. A new push cancels outdated checks on the same branch. npm, uv, and Cargo caches are keyed by dependencies and platform. CI reuses a tested desktop binary when the source, Rust version, and GPUI build settings match. A Windows runner tests the EXE installation and removal. It then installs an earlier MSI, upgrades it, and checks that Windows lists exactly one registration for the new version.
+CI checks pull requests and `main`. A new push cancels outdated checks on the same branch. npm, uv, and Cargo caches are keyed by dependencies and platform. CI reuses a tested desktop binary when the source, Rust version, and GPUI build settings match. A Windows runner opens the MSI, cancels before installation, completes an interactive install and checks icon resources. It also tests silent EXE installation and removal. It then installs an earlier MSI, upgrades it, and checks that Windows lists exactly one registration for the new version.
 
 Before a release, synchronize the versions in `Cargo.toml`, `desktop/Cargo.toml`, `web/admin/package.json`, and `python/cfbrouter/pyproject.toml`. Update the lockfiles. Once CI passes, tag the tested commit. These commands create the first release candidate.
 

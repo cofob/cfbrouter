@@ -1,6 +1,7 @@
 Unicode true
 RequestExecutionLevel user
 Name "cfbrouter"
+Icon "cfbrouter.ico"
 OutFile "cfbrouter-installer.exe"
 SetCompressor zlib
 SetCompress off

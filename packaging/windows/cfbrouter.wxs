@@ -4,6 +4,9 @@
            Manufacturer="cofob" UpgradeCode="9C46F8C0-1D1D-4D64-87E6-206F8A8B5D9A">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>
     <Media Id="1" Cabinet="cfbrouter.cab" EmbedCab="yes"/>
+    <Icon Id="cfbrouter.exe" SourceFile="cfbrouter.ico"/>
+    <Binary Id="AppIcon" SourceFile="cfbrouter.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="cfbrouter.exe"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of cfbrouter is installed."/>
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
@@ -24,7 +27,7 @@
       <Directory Id="ProgramMenuFolder">
         <Directory Id="ApplicationProgramsFolder" Name="cfbrouter">
           <Component Id="StartMenuShortcut" Guid="17F78B64-4D31-47FC-BB92-675DD6BE6F6D">
-            <Shortcut Id="DesktopShortcut" Name="cfbrouter"
+            <Shortcut Id="DesktopShortcut" Icon="cfbrouter.exe" IconIndex="0" Name="cfbrouter"
                       Target="[INSTALLFOLDER]cfbrouter-desktop.exe" WorkingDirectory="INSTALLFOLDER"/>
             <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall"/>
             <RegistryValue Root="HKCU" Key="Software\cofob\cfbrouter" Name="StartMenuShortcut"

@@ -3,7 +3,9 @@ use cofob_design_system::tokens::{DURATION_FAST, DURATION_NORMAL, EASE_EMPHASIZE
 use gpui::{
     Animation, AnimationExt as _, AnyElement, Context, Div, IntoElement, Styled as _, Window, px,
 };
-use gpui_kit::base::{self, Easing, Transition};
+use gpui_kit::base::Easing;
+#[cfg(not(windows))]
+use gpui_kit::base::{self, Transition};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -94,27 +96,30 @@ impl Panel {
     pub fn resize(&mut self, dimensions: (u16, u16), window: &mut Window, cx: &mut gpui::App) {
         let (w, h) = dimensions;
         let target = gpui::size(px(f32::from(w)), px(f32::from(h)));
-        let easing = easing();
-        let size = base::transition(
-            "window-size",
-            target,
-            Transition::new(normal_duration()).easing(easing),
-            window,
-            cx,
-        );
-        let size = gpui::size(size.width.round(), size.height.round());
-        if self.last_size.replace(size) != Some(size) {
-            // Do not resize a platform window in the middle of laying out its contents.
-            window.on_next_frame(move |window, _| {
-                #[cfg(windows)]
-                {
-                    let units =
-                        |pixels| u16::try_from(u32::from(pixels)).expect("tray window dimension");
-                    crate::windows_flyout::resize(window, units(size.width), units(size.height));
-                }
-                #[cfg(not(windows))]
-                window.resize(size);
-            });
+        #[cfg(windows)]
+        if self.last_size.replace(target) != Some(target) {
+            // SetWindowPos synchronously delivers WM_SIZE. GPUI must have released
+            // the window borrow before its resize callback updates the viewport.
+            let view = window.window_handle();
+            cx.spawn(async move |cx| {
+                crate::windows_flyout::resize(view, w, h, cx);
+            })
+            .detach();
+        }
+        #[cfg(not(windows))]
+        {
+            let easing = easing();
+            let size = base::transition(
+                "window-size",
+                target,
+                Transition::new(normal_duration()).easing(easing),
+                window,
+                cx,
+            );
+            let size = gpui::size(size.width.round(), size.height.round());
+            if self.last_size.replace(size) != Some(size) {
+                window.on_next_frame(move |window, _| window.resize(size));
+            }
         }
     }
 

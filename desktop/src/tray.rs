@@ -67,32 +67,29 @@ pub fn create(tx: Sender<Action>) -> Option<tray_icon::TrayIcon> {
     #[cfg(windows)]
     let click_tx = tx.clone();
 
-    let mut pixels = Vec::new();
-    for y in 0..32 {
-        for x in 0..32 {
-            let mark =
-                (7..25).contains(&y) && (7..25).contains(&x) && (x < 11 || !(11..21).contains(&y));
-
-            #[cfg(windows)]
-            let pixel = if mark {
-                [255, 255, 255, 255]
-            } else {
-                [46, 73, 202, 255]
-            };
-            #[cfg(target_os = "macos")]
-            let pixel = if mark {
-                [255, 255, 255, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-
-            pixels.extend(pixel);
+    #[cfg(windows)]
+    let icon = Icon::from_resource(crate::windows_flyout::ICON_ID, Some((32, 32))).ok()?;
+    #[cfg(target_os = "macos")]
+    let icon = {
+        let mut pixels = Vec::new();
+        for y in 0..32 {
+            for x in 0..32 {
+                let mark = (7..25).contains(&y)
+                    && (7..25).contains(&x)
+                    && (x < 11 || !(11..21).contains(&y));
+                pixels.extend(if mark {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 0]
+                });
+            }
         }
-    }
+        Icon::from_rgba(pixels, 32, 32).ok()?
+    };
     let builder = TrayIconBuilder::new()
         .with_tooltip("cfbrouter")
         .with_menu(Box::new(menu))
-        .with_icon(Icon::from_rgba(pixels, 32, 32).ok()?);
+        .with_icon(icon);
     #[cfg(windows)]
     let builder = builder.with_menu_on_left_click(false);
     #[cfg(target_os = "macos")]

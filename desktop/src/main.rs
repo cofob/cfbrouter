@@ -581,7 +581,7 @@ fn main() {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(410.), px(400.)),
+                size(px(440.), px(410.)),
                 cx,
             ))),
             #[cfg(windows)]

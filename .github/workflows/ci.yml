@@ -163,7 +163,7 @@ jobs:
         id: desktop
         with:
           path: native-bin/cfbrouter-desktop*
-          key: gpui-v3-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
+          key: gpui-v3-${{ env.CFBROUTER_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('desktop/Cargo.*', 'desktop/build.rs', 'desktop/src/**', '.github/actions/desktop-deps/**', 'rust-toolchain.toml') }}
       - if: runner.os == 'Windows'
         id: agent
         uses: actions/cache/restore@v5
@@ -244,7 +244,7 @@ jobs:
           path: |
             target/release/cfbrouter-agent
             desktop/target/release/cfbrouter-desktop
-          key: macos-v1-${{ matrix.os }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'desktop/Cargo.*', 'desktop/src/**', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
+          key: macos-v1-${{ matrix.os }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('Cargo.*', 'crates/agent/**', 'crates/protocol/**', 'desktop/Cargo.*', 'desktop/build.rs', 'desktop/src/**', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
       - if: steps.binaries.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
@@ -294,7 +294,7 @@ jobs:
       - name: Build per-user MSI and NSIS setup
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wixl msitools nsis
+          sudo apt-get install -y --no-install-recommends wixl msitools nsis python3
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
           packaging/build-windows.sh
           # Never publish the older installer used to test major upgrades.
@@ -326,5 +326,7 @@ jobs:
         with:
           name: upgrade-fixture
           path: upgrade-fixture
+      - run: ./packaging/test-windows-ui.ps1
+        shell: pwsh
       - run: ./packaging/test-windows.ps1
         shell: pwsh
