@@ -150,7 +150,7 @@ To test the built-in verifier from the checkout, set `CFBROUTER_TEST_TAG` to the
 
 ## Prototype limitations
 
-- Run a single server instance. Each agent handles one active attempt at a time. Profiles in different resource groups can stay loaded together. The scheduler uses the last successful conversation and engine state to choose a warm host. The engine determines whether the prefix is still in its KV cache.
+- Run a single server instance. Each agent advertises its parallel request limit in the WebSocket hello. Older agents default to one slot. Attempts have independent cancellation and lease renewal. One profile can share an engine across requests. Different profiles in the same resource group cannot run together. Profiles in different resource groups can stay loaded together. The scheduler uses the last successful conversation and engine state to choose a warm host. The engine determines whether the prefix is still in its KV cache.
 - SQLite stores the result and inbox event in one transaction. With external storage, Redis holds jobs, results, sessions, permissions, and delivery state, including named inboxes. RabbitMQ carries job and result references in two durable queues. Those references cannot restore lost Redis data.
 - The admin console shows connected agents, the latest 200 jobs, and counters. Detailed token usage, cost tracking, and history export are unavailable.
 - The end-to-end test checks that tools and structured output settings reach the engine. Verify schema compliance, model latency, and GPU memory release on the target PC.

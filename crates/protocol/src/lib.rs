@@ -1,4 +1,10 @@
 //! Messages exchanged over the agent WebSocket.
+
+pub const MAX_PARALLELISM: u8 = 32;
+
+fn serial() -> u8 {
+    1
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,6 +21,8 @@ pub struct Profile {
 pub enum FromAgent {
     Hello {
         profiles: Vec<Profile>,
+        #[serde(default = "serial")]
+        max_parallelism: u8,
         name: String,
     },
     Heartbeat {

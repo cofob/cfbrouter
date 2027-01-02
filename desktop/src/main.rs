@@ -11,6 +11,8 @@ mod update_panel;
 mod updates;
 #[cfg(windows)]
 mod windows_flyout;
+#[cfg(windows)]
+mod windows_instance;
 mod wizard;
 
 use cofob_design_system::{ButtonVariant, Checkbox, TextField, TextFieldState};
@@ -71,8 +73,14 @@ struct Dashboard {
 }
 
 impl Dashboard {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        #[cfg(windows)] instance: windows_instance::Instance,
+    ) -> Self {
         let (actions, tray_events) = mpsc::channel();
+        #[cfg(windows)]
+        let instance_actions = actions.clone();
         let tray = tray::create(actions);
         let (updates, rx) = mpsc::channel();
         let commands = control::start(updates);
@@ -84,6 +92,10 @@ impl Dashboard {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
+                #[cfg(windows)]
+                if let Some(action) = instance.poll() {
+                    let _ = instance_actions.send(action);
+                }
                 if this
                     .update_in(cx, |this, window, cx| {
                         for action in tray_events.try_iter() {
@@ -599,7 +611,11 @@ fn qr_view(qr: qrcode::QrCode) -> impl IntoElement {
 }
 
 fn main() {
-    gpui_kit::platform::application().run(|cx| {
+    #[cfg(windows)]
+    let Ok(Some(instance)) = windows_instance::Instance::acquire() else {
+        return;
+    };
+    gpui_kit::platform::application().run(move |cx| {
         #[cfg(target_os = "macos")]
         {
             cx.set_activation_policy(ActivationPolicy::Accessory);
@@ -632,8 +648,15 @@ fn main() {
             }),
             ..Default::default()
         };
-        let open = cofob_design_system::open_window(opts, cx, |window, cx| {
-            cx.new(|cx| Dashboard::new(window, cx))
+        let open = cofob_design_system::open_window(opts, cx, move |window, cx| {
+            cx.new(|cx| {
+                Dashboard::new(
+                    window,
+                    cx,
+                    #[cfg(windows)]
+                    instance,
+                )
+            })
         });
         cx.spawn(async move |cx| {
             if let Err(error) = open.await {

@@ -11,6 +11,7 @@ fn register(hub: &Hub, agent: &str, cached: Option<Uuid>) -> mpsc::Receiver<Comm
             streaming: true,
             resource_group: "gpu".into(),
         }],
+        max_parallelism: 1,
         idle: true,
         last: Instant::now(),
         warm: Vec::new(),
@@ -107,4 +108,55 @@ fn stale_or_busy_pc_cannot_run_direct_requests() {
         hub.reserve("test", "chat.completions", true, None, false)
             .is_none()
     );
+}
+
+#[test]
+fn parallel_slots_share_one_profile_and_isolate_groups_and_events() {
+    let hub = Hub::default();
+    let _commands = register(&hub, "pc", None);
+    {
+        let mut peers = hub.0.lock().unwrap();
+        let pc = peers.get_mut("pc").unwrap();
+        pc.max_parallelism = 2;
+        for (model, group) in [("other", "gpu"), ("cpu", "cpu")] {
+            pc.profiles.push(Profile {
+                id: model.into(),
+                model: model.into(),
+                resource_group: group.into(),
+                ..pc.profiles[0].clone()
+            });
+        }
+    }
+    let reserve = |name| hub.reserve(name, "chat.completions", false, None, false);
+    let mut first = reserve("test").unwrap();
+    assert!(reserve("other").is_none());
+    assert!(reserve("cpu").is_some());
+    let mut second = reserve("test").unwrap();
+    assert!(reserve("test").is_none());
+    assert!(reserve("cpu").is_none());
+    assert_eq!(hub.models(&["test".into()])[0]["available"], false);
+    assert!(dispatch(
+        hub.0.lock().unwrap().get_mut("pc").unwrap(),
+        Event::Ready {
+            id: second.id.clone()
+        }
+    ));
+    assert!(first.events.try_recv().is_err());
+    assert!(matches!(second.events.try_recv(),Ok(Event::Ready {id}) if id==second.id));
+    drop(first);
+    assert!(reserve("test").is_some());
+    assert!(reserve("other").is_none());
+}
+
+#[test]
+fn legacy_hello_is_serial() {
+    let event: Event =
+        serde_json::from_str(r#"{"type":"hello","profiles":[],"name":"old"}"#).unwrap();
+    assert!(matches!(
+        event,
+        Event::Hello {
+            max_parallelism: 1,
+            ..
+        }
+    ));
 }

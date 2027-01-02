@@ -44,6 +44,9 @@ enum Commands {
         /// Skip idle and resource checks for this process.
         #[arg(long)]
         no_scheduling_checks: bool,
+        /// Maximum concurrent requests across all profiles (1–32).
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=32))]
+        max_parallelism: Option<u8>,
         #[arg(long)]
         non_interactive: bool,
     },
@@ -163,7 +166,7 @@ fn print_status(paths: &Paths, config: &Config, json: bool) -> Result<()> {
         if let Some(profile) = status.active_profile {
             println!("profile: {profile}");
         }
-        if let Some(attempt) = status.active_attempt {
+        for attempt in status.active_attempts {
             println!("attempt: {attempt}");
         }
         println!("warm profiles: {}", status.warm_profiles.join(", "));
@@ -195,9 +198,13 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Run {
             headless: _,
             no_scheduling_checks,
+            max_parallelism,
             non_interactive: _,
         } => {
             let mut config = config;
+            if let Some(limit) = max_parallelism {
+                config.max_parallelism = limit;
+            }
             if no_scheduling_checks {
                 config.scheduling_checks = false;
             }

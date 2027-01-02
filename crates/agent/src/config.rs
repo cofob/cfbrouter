@@ -10,6 +10,7 @@ pub struct Config {
     pub server_url: Option<String>,
     pub idle_policy: IdlePolicy,
     pub scheduling_checks: bool,
+    pub max_parallelism: u8,
     pub name: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub user_idle_minutes: u64,
@@ -26,6 +27,7 @@ impl Default for Config {
             server_url: None,
             idle_policy: IdlePolicy::User,
             scheduling_checks: true,
+            max_parallelism: 1,
             name: None,
             state_dir: None,
             user_idle_minutes: 15,
@@ -143,6 +145,12 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if let Some(server_url) = &self.server_url {
             normalize_server_url(server_url)?;
+        }
+        if !(1..=cfbrouter_protocol::MAX_PARALLELISM).contains(&self.max_parallelism) {
+            bail!(
+                "max_parallelism must be between 1 and {}",
+                cfbrouter_protocol::MAX_PARALLELISM
+            );
         }
         if self.user_idle_minutes == 0 {
             bail!("user_idle_minutes must be at least one");

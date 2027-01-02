@@ -49,7 +49,22 @@ function Get-Registration {
 Install-Msi 'upgrade-fixture/*.msi'
 $previous = @(Get-Registration)
 if ($previous.Count -ne 1) { throw 'Expected a single MSI installation before upgrade' }
-Install-Msi 'dist/*.msi'
+# Emulate the existing tray owner on a headless runner. The real installed
+# desktop must forward activation without initializing GPUI or a second agent.
+$show = [Threading.EventWaitHandle]::new($false, 'AutoReset', 'Local\cfbrouter.desktop.show')
+$quit = [Threading.EventWaitHandle]::new($false, 'AutoReset', 'Local\cfbrouter.desktop.quit')
+try {
+    $desktop = Join-Path $env:LOCALAPPDATA 'cfbrouter/cfbrouter-desktop.exe'
+    $duplicate = Start-Process $desktop -PassThru
+    if (!$show.WaitOne(10000) -or !$duplicate.WaitForExit(5000) -or $duplicate.ExitCode -ne 0) {
+        throw 'Second launch did not activate the existing tray owner'
+    }
+    Install-Msi 'dist/*.msi'
+    if (!$quit.WaitOne(1000)) { throw 'Upgrade did not request tray shutdown' }
+} finally {
+    $quit.Dispose()
+    $show.Dispose()
+}
 try {
     $current = @(Get-Registration)
     if ($current.Count -ne 1 -or $current[0] -eq $previous[0]) {

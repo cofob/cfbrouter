@@ -22,6 +22,7 @@ const GLOBAL_FIELDS: &[FieldSpec] = &[
         "Check idle, CPU, GPU, RAM and VRAM before jobs",
         "true",
     ),
+    FieldSpec::new("max_parallelism", "Max parallel requests (1–32)", "1"),
     FieldSpec::new("user_idle_minutes", "User idle minutes", "15"),
     FieldSpec::new("cpu_limit_percent", "CPU limit percent", "20"),
     FieldSpec::new("gpu_limit_percent", "GPU limit percent", "10"),
@@ -226,6 +227,7 @@ impl Settings {
             "scheduling_checks": parse_field::<bool>(&self.fields, "scheduling_checks", cx)?,
             "name": optional_field(&self.fields, "name", cx),
             "state_dir": optional_field(&self.fields, "state_dir", cx),
+            "max_parallelism": parse_field::<u8>(&self.fields, "max_parallelism", cx)?,
             "user_idle_minutes": parse_field::<u64>(&self.fields, "user_idle_minutes", cx)?,
             "cpu_limit_percent": cpu_limit_percent,
             "gpu_limit_percent": gpu_limit_percent,
@@ -550,7 +552,7 @@ mod tests {
 
     #[test]
     fn form_covers_every_config_field() {
-        assert_eq!(GLOBAL_FIELDS.len(), 10);
+        assert_eq!(GLOBAL_FIELDS.len(), 11);
         assert_eq!(PROFILE_FIELDS.len(), 23);
         assert_eq!(PROFILE_FIELDS[1].key, "provider");
         assert_eq!(PROFILE_FIELDS[1].default, "custom");

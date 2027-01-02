@@ -56,6 +56,8 @@ Choose **Pause** to stop accepting work. To interrupt a request and free the GPU
 
 The desktop app reads the system animation preference at startup on Windows, macOS and GNOME. Restart the app after changing that preference. Reduced motion skips panel transitions, button movement and status pulses.
 
+Windows keeps a single tray icon per session. Starting the app again opens the existing window. During installation the MSI asks the running desktop to quit. For older versions, choose **Quit cfbrouter** and retry if setup reports that files are in use.
+
 On Windows, **Check for updates** is off by default. Enable it during setup or in **Settings** for daily checks on GitHub Releases while the app runs. **Check now** runs one check without changing your preference. Stable builds offer newer stable releases. Release candidates can also offer newer candidates. A Windows prompt asks before installation. If you accept, the app downloads the MSI and checks its digest, release tag and GitHub workflow against the signed attestation. A failed check blocks installation. After a successful check, the app starts Windows Installer and shuts down the agent.
 
 ## Connect an application
@@ -135,6 +137,10 @@ In a pipeline that parses a document, validates the response, and adds it to an 
 The subscriber signals Temporal with only the completed job ID. If the subscriber is temporarily unavailable, a timer triggers a status check. Run SDK network calls in Activities, outside Workflow code. See the [Temporal Worker example](../examples/temporal/README.md).
 
 ## Troubleshoot a waiting job
+
+Set **Settings → Resources → Max parallel requests** or `max_parallelism` in agent.toml to a value from 1 to 32. For one run use `cfbrouter-agent run --max-parallelism 2`. The default is 1. Update both the server and the agent for parallel execution. Queued and direct requests share the limit. The same profile reuses one engine, which may have its own parallelism limit. Different profiles can run together if they have different resource groups. Queued chat messages in one conversation keep their order.
+
+The agent subtracts CPU time used by its own process tree. On Windows and Linux it also estimates its share of NVIDIA GPU usage when per-process counters are available. Shared external servers and unavailable counters retain the host reading. Free memory checks use actual available memory. High load can delay new jobs, but does not interrupt an admitted job during startup or generation.
 
 Select **Force now · Skip all checks** or run `cfbrouter-agent resume --force` to accept jobs immediately on a connected PC. This skips idle detection, CPU sampling, GPU load, RAM and VRAM checks. A model can run out of memory. The server still needs a matching job and the model may need time to load. Select **Force active · Restore checks** or run `cfbrouter-agent resume` to restore your policy. Pause and Stop now also clear force mode.
 

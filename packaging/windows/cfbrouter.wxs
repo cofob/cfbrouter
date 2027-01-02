@@ -6,6 +6,7 @@
     <Media Id="1" Cabinet="cfbrouter.cab" EmbedCab="yes"/>
     <Icon Id="cfbrouter.exe" SourceFile="cfbrouter.ico"/>
     <Binary Id="AppIcon" SourceFile="cfbrouter.ico"/>
+    <Binary Id="CloseHelper" SourceFile="close.exe"/>
     <Property Id="ARPPRODUCTICON" Value="cfbrouter.exe"/>
     <MajorUpgrade DowngradeErrorMessage="A newer version of cfbrouter is installed."/>
     <Directory Id="TARGETDIR" Name="SourceDir">

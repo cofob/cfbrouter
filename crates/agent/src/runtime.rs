@@ -26,7 +26,6 @@ use crate::{
 };
 
 struct ActiveAttempt {
-    id: String,
     profile_id: String,
     deadline: Instant,
     last_renewal: Instant,
@@ -34,18 +33,16 @@ struct ActiveAttempt {
     running: bool,
     cancel_at: Option<(Instant, String)>,
     cancel_tx: watch::Sender<Option<String>>,
-    start_task: Option<JoinHandle<()>>,
 }
 
 enum TaskEvent {
     EngineReady {
         id: String,
         profile_id: String,
-        result: std::result::Result<ManagedEngine, String>,
+        result: std::result::Result<Box<ManagedEngine>, String>,
     },
     RequestFinished {
         id: String,
-        engine: ManagedEngine,
         result: String,
     },
 }
@@ -112,7 +109,8 @@ struct Session<'a> {
     task_tx: mpsc::Sender<TaskEvent>,
     engines: HashMap<String, ManagedEngine>,
     last_switch: HashMap<String, (String, Instant)>,
-    active: Option<ActiveAttempt>,
+    active: HashMap<String, ActiveAttempt>,
+    starting: HashMap<String, (String, JoinHandle<()>)>,
     gate: Gate,
     monitor: HostMonitor,
     stop_requested: bool,
@@ -134,6 +132,7 @@ fn hello(config: &Config, out_tx: &mpsc::Sender<FromAgent>) {
         FromAgent::Hello {
             profiles,
             name: agent_name(config),
+            max_parallelism: config.max_parallelism,
         },
     );
 }
@@ -185,7 +184,8 @@ async fn run_session(
         task_tx,
         engines: HashMap::new(),
         last_switch: HashMap::new(),
-        active: None,
+        active: HashMap::new(),
+        starting: HashMap::new(),
         gate: Gate {
             ready: false,
             reason: "connecting".to_owned(),
@@ -215,22 +215,22 @@ async fn run_session(
                     Some(Ok(Message::Pong(_))) => (),
                     _ => closing=Some(Exit::Disconnected),
                 }
-                if closing.is_some() { session.cancel().await; }
+                if closing.is_some() { session.cancel(); }
             }
             Some(event) = task_rx.recv() => session.task_finished(event).await,
             _ = ticker.tick() => {
                 session.tick().await;
                 if session.stop_requested {closing=Some(Exit::Stop);}
-                else if writer.is_finished() && closing.is_none() {closing=Some(Exit::Disconnected); session.cancel().await;}
+                else if writer.is_finished() && closing.is_none() {closing=Some(Exit::Disconnected); session.cancel();}
             }
             _ = heartbeat.tick(), if closing.is_none() => session.heartbeat(),
             () = &mut shutdown, if !session.stop_requested => {
                 session.stop_requested=true;
                 closing=Some(Exit::Stop);
-                session.cancel().await;
+                session.cancel();
             }
         }
-        if session.active.is_none()
+        if session.active.is_empty()
             && let Some(reason) = closing.take()
         {
             shutdown_engines(&mut session.engines).await;
@@ -241,13 +241,17 @@ async fn run_session(
 }
 
 impl Session<'_> {
+    fn available(&self) -> bool {
+        self.gate.ready && self.active.len() < usize::from(self.config.max_parallelism)
+    }
+
     fn heartbeat(&self) {
         send_out(
             &self.out_tx,
             FromAgent::Heartbeat {
-                idle: self.gate.ready && self.active.is_none(),
-                warm: warm_profiles(&self.engines, self.active.as_ref()),
-                reason: if self.active.is_some() {
+                idle: self.available(),
+                warm: warm_profiles(&self.engines),
+                reason: if !self.active.is_empty() && !self.available() {
                     "busy".into()
                 } else {
                     self.gate.reason.clone()
@@ -256,11 +260,30 @@ impl Session<'_> {
         );
     }
 
-    async fn cancel(&mut self) {
-        if let Some(profile) = cancel_active_now(&mut self.active, &self.out_tx)
-            && let Some(mut engine) = self.engines.remove(&profile)
+    fn cancel(&mut self) {
+        for id in self.active.keys().cloned().collect::<Vec<_>>() {
+            self.cancel_one(&id);
+        }
+    }
+
+    fn cancel_one(&mut self, id: &str) {
+        let Some(attempt) = self.active.get_mut(id) else {
+            return;
+        };
+        if attempt.running {
+            let _ = attempt.cancel_tx.send(Some("interrupted".to_owned()));
+            return;
+        }
+        let attempt = self.active.remove(id).expect("pending attempt");
+        if !self.in_use(&attempt.profile_id)
+            && let Some((_, task)) = self.starting.remove(&attempt.profile_id)
         {
-            engine.stop().await;
+            task.abort();
+        }
+        if attempt.ready {
+            self.interrupt(id.to_owned(), "interrupted");
+        } else {
+            self.reject(id.to_owned(), "busy");
         }
     }
 
@@ -272,13 +295,9 @@ impl Session<'_> {
                 timeout_ms,
             } => self.offer(id, profile, timeout_ms).await,
             ToAgent::Run { id, payload } => self.run(id, payload).await,
-            ToAgent::Cancel { id } => {
-                if self.active.as_ref().is_some_and(|a| a.id == id) {
-                    self.cancel().await;
-                }
-            }
+            ToAgent::Cancel { id } => self.cancel_one(&id),
             ToAgent::Renew { id } => {
-                if let Some(a) = self.active.as_mut().filter(|a| a.id == id) {
+                if let Some(a) = self.active.get_mut(&id) {
                     a.last_renewal = Instant::now();
                 }
             }
@@ -288,13 +307,11 @@ impl Session<'_> {
 
     async fn tick(&mut self) {
         let was_ready = self.gate.ready;
-        let control = self.paths.load_control().unwrap_or(Control {
-            paused: true,
-            ..Control::default()
-        });
+        let control = self.control();
         let profile = self
             .active
-            .as_ref()
+            .values()
+            .next()
             .and_then(|attempt| {
                 self.config
                     .profiles
@@ -309,7 +326,7 @@ impl Session<'_> {
             })
             .or_else(|| self.config.profiles.first());
         if let Some(profile) = profile {
-            let gpu_check = if self.active.is_some() {
+            let gpu_check = if self.starting.contains_key(&profile.id) {
                 GpuCheck::Disabled
             } else if self.engines.contains_key(&profile.id) {
                 GpuCheck::WarmProfile
@@ -329,28 +346,29 @@ impl Session<'_> {
 
         if control.stop_now {
             self.stop_requested = true;
-            self.cancel().await;
+            self.cancel();
         } else {
-            self.check_deadlines().await;
+            self.check_deadlines();
         }
         if was_ready != self.gate.ready && !self.stop_requested {
             self.heartbeat();
         }
         self.unload_idle(&control).await;
+        let mut active_attempts: Vec<_> = self.active.keys().cloned().collect();
+        active_attempts.sort();
+        let first = active_attempts.first().and_then(|id| self.active.get(id));
         let status = AgentStatus {
             running: !self.stop_requested,
             scheduling_checks: Some(self.config.scheduling_checks),
             paused: control.paused,
             stopping: self.stop_requested,
             agent_id: Some(self.agent_id.to_owned()),
-            active_attempt: self.active.as_ref().map(|attempt| attempt.id.clone()),
-            active_profile: self
-                .active
-                .as_ref()
-                .map(|attempt| attempt.profile_id.clone()),
-            warm_profiles: warm_profiles(&self.engines, self.active.as_ref()),
-            idle: self.gate.ready,
-            reason: self.active.as_ref().map_or_else(
+            active_attempt: active_attempts.first().cloned(),
+            active_attempts,
+            active_profile: first.map(|a| a.profile_id.clone()),
+            warm_profiles: warm_profiles(&self.engines),
+            idle: self.available(),
+            reason: first.map_or_else(
                 || self.gate.reason.clone(),
                 |attempt| {
                     attempt
@@ -363,100 +381,50 @@ impl Session<'_> {
         };
         let _ = self.paths.save_status(&status);
     }
-    async fn check_deadlines(&mut self) {
-        let Some(attempt) = self.active.as_mut() else {
-            return;
-        };
+    fn check_deadlines(&mut self) {
         let now = Instant::now();
-        if now >= attempt.deadline
-            || now.duration_since(attempt.last_renewal) >= Duration::from_secs(30)
-        {
-            self.cancel().await;
-            return;
-        }
-        if matches!(self.gate.reason.as_str(), "user_active" | "paused") {
-            if !attempt.running {
-                self.cancel().await;
-                return;
+        let mut expired = Vec::new();
+        for (id, attempt) in &mut self.active {
+            if now >= attempt.deadline
+                || now.duration_since(attempt.last_renewal) >= Duration::from_secs(30)
+            {
+                expired.push(id.clone());
+                continue;
             }
-            attempt
-                .cancel_at
-                .get_or_insert_with(|| (now + Duration::from_secs(30), self.gate.reason.clone()));
+            if matches!(self.gate.reason.as_str(), "user_active" | "paused") {
+                if !attempt.running {
+                    expired.push(id.clone());
+                    continue;
+                }
+                attempt.cancel_at.get_or_insert_with(|| {
+                    (now + Duration::from_secs(30), self.gate.reason.clone())
+                });
+            }
+            if let Some((at, reason)) = &attempt.cancel_at
+                && now >= *at
+            {
+                let _ = attempt.cancel_tx.send(Some(reason.clone()));
+            }
         }
-        if let Some((at, reason)) = &attempt.cancel_at
-            && now >= *at
-        {
-            let _ = attempt.cancel_tx.send(Some(reason.clone()));
+        for id in expired {
+            self.cancel_one(&id);
         }
     }
 
     async fn unload_idle(&mut self, control: &Control) {
-        if self.gate.reason == "user_active" || self.gate.reason == "paused" || control.stop_now {
-            if self.active.is_none() {
-                shutdown_engines(&mut self.engines).await;
-            }
-        } else if self.active.is_none() {
-            let now = Instant::now();
-            let expired: Vec<String> = self
-                .engines
-                .iter()
-                .filter_map(|(id, engine)| {
-                    let keep = self
-                        .config
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.id == *id)
-                        .is_some_and(|profile| {
-                            now.duration_since(engine.last_used).as_secs()
-                                < profile.unload_after_seconds
-                        });
-                    (!keep).then(|| id.clone())
+        let unload =
+            matches!(self.gate.reason.as_str(), "user_active" | "paused") || control.stop_now;
+        for profile in &self.config.profiles {
+            if !self.in_use(&profile.id)
+                && self.engines.get(&profile.id).is_some_and(|engine| {
+                    unload || engine.last_used.elapsed().as_secs() >= profile.unload_after_seconds
                 })
-                .collect();
-            for id in expired {
-                if let Some(mut engine) = self.engines.remove(&id) {
-                    engine.stop().await;
-                }
+                && let Some(mut engine) = self.engines.remove(&profile.id)
+            {
+                engine.stop().await;
             }
         }
     }
-}
-
-fn cancel_active_now(
-    active: &mut Option<ActiveAttempt>,
-    out: &mpsc::Sender<FromAgent>,
-) -> Option<String> {
-    let attempt = active.as_mut()?;
-    if attempt.running {
-        attempt.cancel_at = None;
-        let _ = attempt.cancel_tx.send(Some("interrupted".to_owned()));
-        return None;
-    }
-    let id = attempt.id.clone();
-    let profile_id = attempt.profile_id.clone();
-    let ready = attempt.ready;
-    if let Some(task) = attempt.start_task.take() {
-        task.abort();
-    }
-    *active = None;
-    if ready {
-        send_out(
-            out,
-            FromAgent::Interrupted {
-                id,
-                reason: "interrupted".to_owned(),
-            },
-        );
-    } else {
-        send_out(
-            out,
-            FromAgent::Reject {
-                id,
-                reason: "busy".to_owned(),
-            },
-        );
-    }
-    Some(profile_id)
 }
 
 fn scheduler_reason(reason: &str) -> String {
@@ -470,16 +438,8 @@ fn send_out(out: &mpsc::Sender<FromAgent>, message: FromAgent) {
     let _ = out.try_send(message);
 }
 
-fn warm_profiles(
-    engines: &HashMap<String, ManagedEngine>,
-    active: Option<&ActiveAttempt>,
-) -> Vec<String> {
+fn warm_profiles(engines: &HashMap<String, ManagedEngine>) -> Vec<String> {
     let mut ids: Vec<String> = engines.keys().cloned().collect();
-    if let Some(attempt) = active.filter(|attempt| attempt.ready)
-        && !ids.contains(&attempt.profile_id)
-    {
-        ids.push(attempt.profile_id.clone());
-    }
     ids.sort();
     ids
 }

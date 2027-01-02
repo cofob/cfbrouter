@@ -194,6 +194,7 @@ http {{
     config = f'''server_url = "{url}"
 state_dir = "{root}/state"
 idle_policy = "dedicated"
+max_parallelism = 2
 cpu_limit_percent = 100.0
 sample_window_seconds = 1
 '''
@@ -456,14 +457,33 @@ async def test(stack, root):
             await asyncio.sleep(0.1)
         else:
             raise AssertionError("agent failed to start slow request")
-        assert (
-            httpx.post(
+        def direct_chat():
+            return httpx.post(
                 url + "/v1/chat/completions",
                 json=CHAT,
                 headers={"Authorization": f"Bearer {key}"},
             ).status_code
-            == 503
-        )
+
+        assert direct_chat() == 200
+        assert (await client.status(slow.request_id)).status == "running"
+        second = replace(job(), payload=slow.payload)
+        await client.submit(second)
+        for _ in range(50):
+            if (await client.status(second.request_id)).status == "running":
+                break
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("parallel job did not start")
+        assert direct_chat() == 503
+        assert (await client.cancel(second.request_id)).status == "cancelled"
+        for _ in range(25):
+            if direct_chat() == 200:
+                break
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("cancelled job did not release its slot")
+        assert (await client.status(slow.request_id)).status == "running"
+        print("Parallel direct and queued jobs, capacity and cancellation OK", flush=True)
         run(*agent, "stop-now")
         assert daemon.wait(8) == 0
         assert json.loads(run(*agent, "status", "--json"))["paused"]

@@ -26,6 +26,7 @@ pub struct Hub(Arc<Mutex<HashMap<String, Peer>>>);
 struct Peer {
     name: String,
     profiles: Vec<Profile>,
+    max_parallelism: u8,
     idle: bool,
     last: Instant,
     warm: Vec<String>,
@@ -36,7 +37,8 @@ struct Peer {
 }
 
 struct Slot {
-    id: String,
+    group: String,
+    profile: String,
     events: mpsc::Sender<Event>,
     cancelled: Option<Instant>,
 }
@@ -48,11 +50,18 @@ pub struct Reservation {
     commands: mpsc::Sender<Command>,
     hub: Hub,
     agent: String,
-    group: String,
     started: bool,
 }
 
 impl Peer {
+    fn has_capacity(&self, profile: &Profile) -> bool {
+        self.slots.len() < usize::from(self.max_parallelism)
+            && self
+                .slots
+                .values()
+                .all(|slot| slot.group != profile.resource_group || slot.profile == profile.id)
+    }
+
     fn ready(&self) -> bool {
         self.idle && self.last.elapsed() < Duration::from_secs(15)
     }
@@ -62,7 +71,7 @@ impl Hub {
     pub fn overview(&self) -> Vec<Value> {
         self.0.lock().unwrap().iter().map(|(id,p)|json!({
             "id":id,"name":p.name,"profiles":p.profiles,"warm":p.warm,"idle":p.ready(),"reason":p.reason,
-            "busy":p.slots.len()
+            "busy":p.slots.len(),"max_parallelism":p.max_parallelism
         })).collect()
     }
     pub fn models(&self, allowed: &[String]) -> Vec<Value> {
@@ -74,7 +83,7 @@ impl Hub {
                 for profile in &p.profiles{
                     if &profile.model==name{
                         operations.insert(&profile.operation);
-                        available|=p.ready()&&p.slots.is_empty();
+                        available|=p.ready()&&p.has_capacity(profile);
                     }
                 }
             }
@@ -110,9 +119,7 @@ impl Hub {
                         .get(&profile.id)
                         .is_some_and(|(a, t)| a == app && *t == tid)
                 });
-                // The first protocol version runs one attempt per agent, even
-                // when profiles have separate resource groups for warm engines.
-                if !p.slots.is_empty() {
+                if !p.has_capacity(profile) {
                     cached_host_busy |= warm && cached;
                     continue;
                 }
@@ -139,11 +146,11 @@ impl Hub {
         let p = peers.get_mut(&agent)?;
         let (tx, rx) = mpsc::channel(128);
         let id = Uuid::new_v4().to_string();
-        let group = profile.resource_group;
         p.slots.insert(
-            group.clone(),
+            id.clone(),
             Slot {
-                id: id.clone(),
+                group: profile.resource_group,
+                profile: profile.id.clone(),
                 events: tx,
                 cancelled: None,
             },
@@ -152,7 +159,6 @@ impl Hub {
             id,
             events: rx,
             profile: profile.id,
-            group,
             agent,
             commands: p.commands.clone(),
             hub: self.clone(),
@@ -190,7 +196,7 @@ impl Reservation {
         });
         self.started = false;
         if let Some(p) = self.hub.0.lock().unwrap().get_mut(&self.agent)
-            && p.slots.get(&self.group).is_some_and(|s| s.id == self.id)
+            && p.slots.contains_key(&self.id)
         {
             if let Some(t) = thread {
                 if !p.warm.contains(&self.profile) {
@@ -210,19 +216,16 @@ impl Drop for Reservation {
         let Some(p) = peers.get_mut(&self.agent) else {
             return;
         };
-        let Some(slot) = p.slots.get_mut(&self.group) else {
+        let Some(slot) = p.slots.get_mut(&self.id) else {
             return;
         };
-        if slot.id != self.id {
-            return;
-        }
         if self.started {
             let _ = self.commands.try_send(Command::Cancel {
                 id: self.id.clone(),
             });
             slot.cancelled = Some(Instant::now());
         } else {
-            p.slots.remove(&self.group);
+            p.slots.remove(&self.id);
         }
     }
 }
@@ -261,7 +264,7 @@ fn dispatch(p: &mut Peer, event: Event) -> bool {
         | Event::Reject { id, .. }
         | Event::Interrupted { id, .. } => id,
     };
-    let Some((group, slot)) = p.slots.iter().find(|(_, s)| s.id == *id) else {
+    let Some(slot) = p.slots.get(id) else {
         return true;
     };
     if slot.cancelled.is_some() {
@@ -269,8 +272,7 @@ fn dispatch(p: &mut Peer, event: Event) -> bool {
             event,
             Event::Done { .. } | Event::Reject { .. } | Event::Interrupted { .. }
         ) {
-            let group = group.clone();
-            p.slots.remove(&group);
+            p.slots.remove(id);
         }
         return true;
     }
@@ -284,7 +286,12 @@ async fn session(app: App, mut socket: WebSocket, id: String, token: String) {
     else {
         return;
     };
-    let Ok(Event::Hello { profiles, name }) = serde_json::from_str(&first) else {
+    let Ok(Event::Hello {
+        profiles,
+        name,
+        max_parallelism,
+    }) = serde_json::from_str(&first)
+    else {
         return;
     };
     let (tx, mut rx) = mpsc::channel(64);
@@ -298,6 +305,7 @@ async fn session(app: App, mut socket: WebSocket, id: String, token: String) {
             Peer {
                 name,
                 profiles,
+                max_parallelism: max_parallelism.clamp(1, cfbrouter_protocol::MAX_PARALLELISM),
                 idle: false,
                 last: Instant::now(),
                 warm: vec![],

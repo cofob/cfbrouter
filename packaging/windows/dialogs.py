@@ -167,6 +167,9 @@ for outcome in ("Abort", "Cancel", "Ignore", "No", "Ok", "Retry", "Yes"):
 insert("Property", "Property Value", "'ErrorDialog', 'SetupError'")
 insert("Property", "Property Value", "'DefaultUIFont', 'Normal'")
 insert("Property", "Property Value", "'OpenAfterSetup', '1'")
+# Synchronous, per-user helper. Run before validation and removal of the old MSI.
+insert("CustomAction", "Action Type Source Target", "'CloseDesktop', 2, 'CloseHelper', '[UILevel]'")
+insert("InstallExecuteSequence", "Action Condition Sequence", "'CloseDesktop', 'NOT UPGRADINGPRODUCTCODE', 1390")
 # Type 18 runs the installed executable. Async + Continue lets setup exit immediately.
 insert("CustomAction", "Action Type Source", "'StartDesktop', 210, 'DesktopExe'")
 for action, condition, sequence in [

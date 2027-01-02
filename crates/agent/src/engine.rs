@@ -21,10 +21,8 @@ use crate::{
 use cfbrouter_protocol::FromAgent;
 
 pub struct ManagedEngine {
-    pub profile_id: String,
     child: Option<Child>,
     process_group: Option<i32>,
-    pub base_url: String,
     pub last_used: Instant,
     provider_session: Option<ProviderSession>,
     stop_command: Option<String>,
@@ -54,10 +52,8 @@ impl ManagedEngine {
             }
         };
         let mut engine = Self {
-            profile_id: profile.id.clone(),
             child,
             process_group,
-            base_url: profile.base_url.clone(),
             last_used: Instant::now(),
             provider_session,
             stop_command: profile.stop_command.clone(),
@@ -252,20 +248,18 @@ async fn terminate_process(mut child: Option<Child>, process_group: Option<i32>)
 #[allow(clippy::too_many_lines)]
 pub async fn send_request(
     profile: &ProfileConfig,
-    engine: &mut ManagedEngine,
     id: &str,
     payload: String,
     deadline: Instant,
     mut cancellation: watch::Receiver<Option<String>>,
     out: mpsc::Sender<FromAgent>,
 ) -> String {
-    engine.last_used = Instant::now();
     let deadline = tokio::time::Instant::from_std(deadline);
     let path = profile
         .path
         .clone()
         .unwrap_or_else(|| operation_path(&profile.operation).to_owned());
-    let url = format!("{}{}", engine.base_url.trim_end_matches('/'), path);
+    let url = format!("{}{}", profile.base_url.trim_end_matches('/'), path);
     let mut request = reqwest::Client::new()
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -371,7 +365,6 @@ pub async fn send_request(
             }
             None => {
                 let _ = out.send(FromAgent::Done { id: id.to_owned() }).await;
-                engine.last_used = Instant::now();
                 return "done".to_owned();
             }
         }

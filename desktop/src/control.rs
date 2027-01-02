@@ -351,6 +351,11 @@ fn status_label(value: &Value) -> String {
     if value["running"] != true {
         return "Agent stopped".into();
     }
+    if let Some(attempts) = value["active_attempts"].as_array()
+        && attempts.len() > 1
+    {
+        return format!("Working · {} requests", attempts.len());
+    }
     if let Some(profile) = value["active_profile"].as_str() {
         return format!("Working · {profile}");
     }

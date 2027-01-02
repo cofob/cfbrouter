@@ -1,8 +1,8 @@
-//! Handle offers and run the local engine without blocking the socket reader during startup or generation.
+//! One engine per profile, one independently cancellable task per request.
 use super::{ActiveAttempt, Session, TaskEvent, scheduler_reason, send_out};
 use crate::{
     engine::{ManagedEngine, send_request},
-    host::GpuCheck,
+    host::{GpuCheck, activity_gate},
     storage::Control,
 };
 use cfbrouter_protocol::FromAgent;
@@ -10,7 +10,14 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 impl Session<'_> {
-    fn reject(&self, id: String, reason: &str) {
+    pub(super) fn control(&self) -> Control {
+        self.paths.load_control().unwrap_or(Control {
+            paused: true,
+            ..Control::default()
+        })
+    }
+
+    pub(super) fn reject(&self, id: String, reason: &str) {
         send_out(
             &self.out_tx,
             FromAgent::Reject {
@@ -20,30 +27,41 @@ impl Session<'_> {
         );
     }
 
+    pub(super) fn in_use(&self, profile: &str) -> bool {
+        self.active.values().any(|a| a.profile_id == profile)
+    }
+
     pub(super) async fn offer(&mut self, id: String, profile: String, timeout_ms: u64) {
-        if self.active.is_some() || timeout_ms == 0 || self.stop_requested {
+        if self.active.len() >= usize::from(self.config.max_parallelism)
+            || self.active.contains_key(&id)
+            || timeout_ms == 0
+            || self.stop_requested
+        {
             self.reject(id, "busy");
             return;
         }
-        let Some(profile_config) = self
+        let Some(config) = self
             .config
             .profiles
             .iter()
-            .find(|candidate| candidate.id == profile)
+            .find(|p| p.id == profile)
             .cloned()
         else {
             self.reject(id, "busy");
             return;
         };
-        let group = &profile_config.resource_group;
+        let group = &config.resource_group;
         if self.last_switch.get(group).is_some_and(|(previous, at)| {
             previous != &profile && at.elapsed() < Duration::from_secs(10)
-        }) {
+        }) || self
+            .config
+            .profiles
+            .iter()
+            .any(|p| p.id != profile && &p.resource_group == group && self.in_use(&p.id))
+        {
             self.reject(id, "busy");
             return;
         }
-        // Only a completed profile can be in this map. A running attempt
-        // owns its engine until the HTTP response finishes.
         for other in &self.config.profiles {
             if other.id != profile
                 && &other.resource_group == group
@@ -52,156 +70,105 @@ impl Session<'_> {
                 engine.stop().await;
             }
         }
-        let control = self.paths.load_control().unwrap_or(Control {
-            paused: true,
-            ..Control::default()
-        });
-        let gpu_check = if self.engines.contains_key(&profile) {
-            GpuCheck::WarmProfile
+        let ready = self.engines.contains_key(&profile);
+        let starting = self.starting.contains_key(&profile);
+        let control = self.control();
+        let gate = if starting {
+            activity_gate(self.config, &control).await
         } else {
-            GpuCheck::ColdStart
+            let check = if ready {
+                GpuCheck::WarmProfile
+            } else {
+                GpuCheck::ColdStart
+            };
+            self.monitor
+                .gate(self.config, &config, &control, check)
+                .await
         };
-        self.gate = self
-            .monitor
-            .gate(self.config, &profile_config, &control, gpu_check)
-            .await;
-        if !self.gate.ready {
-            self.reject(id, &self.gate.reason);
+        if !gate.ready {
+            self.reject(id, &gate.reason);
             return;
         }
         let (cancel_tx, _) = watch::channel(None);
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.min(7 * 86400 * 1000));
-        let mut attempt = ActiveAttempt {
-            id: id.clone(),
-            profile_id: profile.clone(),
-            deadline,
-            last_renewal: Instant::now(),
-            ready: false,
-            running: false,
-            cancel_at: None,
-            cancel_tx,
-            start_task: None,
-        };
-        if self.engines.contains_key(&profile) {
-            attempt.ready = true;
-            send_out(&self.out_tx, FromAgent::Ready { id: id.clone() });
-        } else {
+        self.active.insert(
+            id.clone(),
+            ActiveAttempt {
+                profile_id: profile.clone(),
+                deadline,
+                last_renewal: Instant::now(),
+                ready,
+                running: false,
+                cancel_at: None,
+                cancel_tx,
+            },
+        );
+        if ready {
+            send_out(&self.out_tx, FromAgent::Ready { id });
+        } else if !starting {
             let task_tx = self.task_tx.clone();
-            let profile_for_task = profile_config;
-            let offer_id = id.clone();
-            attempt.start_task = Some(tokio::spawn(async move {
-                let result = ManagedEngine::start(&profile_for_task)
+            let startup_id = id.clone();
+            let task = tokio::spawn(async move {
+                let result = ManagedEngine::start(&config)
                     .await
+                    .map(Box::new)
                     .map_err(|error| error.to_string());
                 let _ = task_tx
                     .send(TaskEvent::EngineReady {
-                        id: offer_id,
-                        profile_id: profile_for_task.id.clone(),
+                        id: startup_id,
+                        profile_id: config.id,
                         result,
                     })
                     .await;
-            }));
+            });
+            self.starting.insert(profile, (id, task));
         }
-        self.active = Some(attempt);
     }
+
     pub(super) async fn run(&mut self, id: String, payload: String) {
-        let Some(attempt) = self.active.as_mut().filter(|attempt| attempt.id == id) else {
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: "interrupted".to_owned(),
-                },
-            );
+        let control = self.control();
+        let gate = activity_gate(self.config, &control).await;
+        let Some(attempt) = self.active.get_mut(&id) else {
+            self.interrupt(id, "interrupted");
             return;
         };
-        if !attempt.ready || attempt.running {
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: "interrupted".to_owned(),
-                },
-            );
+        if attempt.running {
             return;
         }
-        let control = self.paths.load_control().unwrap_or(Control {
-            paused: true,
-            ..Control::default()
-        });
-        let profile_config = self
+        if !attempt.ready || !gate.ready || Instant::now() >= attempt.deadline {
+            self.cancel_one(&id);
+            return;
+        }
+        let profile = self
             .config
             .profiles
             .iter()
-            .find(|profile| profile.id == attempt.profile_id)
-            .cloned();
-        let Some(profile_config) = profile_config else {
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: "interrupted".to_owned(),
-                },
-            );
-            self.active = None;
-            return;
-        };
-        self.gate = self
-            .monitor
-            .gate(self.config, &profile_config, &control, GpuCheck::Disabled)
-            .await;
-        if !self.gate.ready {
-            let reason = scheduler_reason(&self.gate.reason);
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: reason.clone(),
-                },
-            );
-            if let Some(mut engine) = self.engines.remove(&profile_config.id) {
-                engine.stop().await;
-            }
-            self.active = None;
-            return;
-        }
-        let Some(mut engine) = self.engines.remove(&profile_config.id) else {
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: "interrupted".to_owned(),
-                },
-            );
-            self.active = None;
-            return;
-        };
+            .find(|p| p.id == attempt.profile_id)
+            .expect("accepted profile belongs to this session")
+            .clone();
         let deadline = attempt.deadline;
         let cancel_rx = attempt.cancel_tx.subscribe();
         attempt.running = true;
         let task_tx = self.task_tx.clone();
         let out_tx = self.out_tx.clone();
-        let offer_id = id.clone();
         tokio::spawn(async move {
-            let result = send_request(
-                &profile_config,
-                &mut engine,
-                &offer_id,
-                payload,
-                deadline,
-                cancel_rx,
-                out_tx,
-            )
-            .await;
+            let result = send_request(&profile, &id, payload, deadline, cancel_rx, out_tx).await;
             let _ = task_tx
-                .send(TaskEvent::RequestFinished {
-                    id: offer_id,
-                    engine,
-                    result,
-                })
+                .send(TaskEvent::RequestFinished { id, result })
                 .await;
         });
     }
+
+    pub(super) fn interrupt(&self, id: String, reason: &str) {
+        send_out(
+            &self.out_tx,
+            FromAgent::Interrupted {
+                id,
+                reason: reason.to_owned(),
+            },
+        );
+    }
+
     pub(super) async fn task_finished(&mut self, event: TaskEvent) {
         match event {
             TaskEvent::EngineReady {
@@ -209,81 +176,74 @@ impl Session<'_> {
                 profile_id,
                 result,
             } => {
-                self.engine_ready(id, profile_id, result).await;
-            }
-            TaskEvent::RequestFinished {
-                id,
-                mut engine,
-                result,
-            } => {
-                if self.active.as_ref().is_none_or(|a| a.id != id) {
-                    engine.stop().await;
+                if self
+                    .starting
+                    .get(&profile_id)
+                    .is_none_or(|(current, _)| *current != id)
+                {
+                    if let Ok(mut engine) = result {
+                        engine.stop().await;
+                    }
                     return;
                 }
-                if result == "done" {
-                    engine.last_used = Instant::now();
-                    self.engines.insert(engine.profile_id.clone(), engine);
-                } else {
-                    engine.stop().await;
+                self.starting.remove(&profile_id);
+                self.engine_ready(profile_id, result).await;
+            }
+            TaskEvent::RequestFinished { id, result } => {
+                if let Some(attempt) = self.active.remove(&id) {
+                    let profile = attempt.profile_id;
+                    if result != "done" && !self.in_use(&profile) {
+                        if let Some(mut engine) = self.engines.remove(&profile) {
+                            engine.stop().await;
+                        }
+                    } else if let Some(engine) = self.engines.get_mut(&profile) {
+                        engine.last_used = Instant::now();
+                    }
                 }
-                self.active = None;
-                self.heartbeat();
             }
         }
+        self.heartbeat();
     }
 
     async fn engine_ready(
         &mut self,
-        id: String,
         profile_id: String,
-        result: std::result::Result<ManagedEngine, String>,
+        result: Result<Box<ManagedEngine>, String>,
     ) {
-        let Some(attempt) = self
+        let gate = activity_gate(self.config, &self.control()).await;
+        let waiters: Vec<_> = self
             .active
-            .as_mut()
-            .filter(|a| a.id == id && a.profile_id == profile_id)
-        else {
-            if let Ok(mut engine) = result {
-                engine.stop().await;
+            .iter()
+            .filter(|(_, a)| a.profile_id == profile_id && !a.ready)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in waiters {
+            let attempt = self.active.get_mut(&id).expect("pending offer");
+            if result.is_err() {
+                self.active.remove(&id);
+                self.interrupt(id, "startup_failed");
+            } else if !gate.ready || Instant::now() >= attempt.deadline {
+                self.active.remove(&id);
+                self.reject(id, &gate.reason);
+            } else {
+                attempt.ready = true;
+                send_out(&self.out_tx, FromAgent::Ready { id });
             }
-            return;
-        };
-        attempt.start_task = None;
-        let Ok(mut engine) = result else {
-            self.active = None;
-            send_out(
-                &self.out_tx,
-                FromAgent::Interrupted {
-                    id,
-                    reason: "startup_failed".to_owned(),
-                },
-            );
-            return;
-        };
-        let control = self.paths.load_control().unwrap_or(Control {
-            paused: true,
-            ..Control::default()
-        });
-        let Some(profile) = self.config.profiles.iter().find(|p| p.id == profile_id) else {
-            engine.stop().await;
-            self.active = None;
-            self.reject(id, "busy");
-            return;
-        };
-        let gate = self
-            .monitor
-            .gate(self.config, profile, &control, GpuCheck::Disabled)
-            .await;
-        if !gate.ready || Instant::now() >= attempt.deadline {
-            engine.stop().await;
-            self.active = None;
-            self.reject(id, &gate.reason);
-            return;
         }
-        self.engines.insert(profile_id.clone(), engine);
-        self.last_switch
-            .insert(profile.resource_group.clone(), (profile_id, Instant::now()));
-        attempt.ready = true;
-        send_out(&self.out_tx, FromAgent::Ready { id });
+        if let Ok(mut engine) = result {
+            if !self.in_use(&profile_id) {
+                engine.stop().await;
+                return;
+            }
+            let profile = self
+                .config
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .expect("known profile");
+            self.engines.insert(profile_id.clone(), *engine);
+            self.last_switch
+                .insert(profile.resource_group.clone(), (profile_id, Instant::now()));
+        }
     }
 }

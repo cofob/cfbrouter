@@ -3,6 +3,7 @@ server_url = "https://llm.example.org"
 scheduling_checks = true # Set false to skip idle, CPU, GPU, RAM and VRAM checks.
 idle_policy = "user" # Use "dedicated" only on a dedicated inference host.
 name = "gpu-node-1"
+max_parallelism = 1 # 1–32 concurrent requests per agent.
 
 [[profiles]]
 id = "local-vllm"

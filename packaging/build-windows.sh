@@ -23,6 +23,7 @@ trap 'rm -rf -- "$work"' EXIT
 cp "$input/cfbrouter-agent.exe" "$input/cfbrouter-desktop.exe" "$root/packaging/windows/"* "$work/"
 cp "$root/desktop/src/cfbrouter.ico" "$work/"
 cd "$work"
+makensis -V2 close.nsi
 wixl -a x64 -D "Version=$major.$minor.$build" -o cfbrouter.msi cfbrouter.wxs
 python3 dialogs.py
 mkdir extracted

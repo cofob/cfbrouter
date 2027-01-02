@@ -36,6 +36,8 @@ pub struct AgentStatus {
     pub stopping: bool,
     pub agent_id: Option<String>,
     pub active_attempt: Option<String>,
+    #[serde(default)]
+    pub active_attempts: Vec<String>,
     pub active_profile: Option<String>,
     pub warm_profiles: Vec<String>,
     pub idle: bool,
@@ -52,6 +54,7 @@ impl AgentStatus {
             stopping: false,
             agent_id,
             active_attempt: None,
+            active_attempts: Vec::new(),
             active_profile: None,
             warm_profiles: Vec::new(),
             idle: false,

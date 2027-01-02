@@ -5,6 +5,7 @@ use tokio::{process::Command, time::timeout};
 
 #[cfg(any(target_os = "macos", test))]
 mod macos;
+mod processes;
 
 use crate::{
     config::{Config, IdlePolicy, ProfileConfig},
@@ -33,6 +34,7 @@ struct HostSnapshot {
 }
 
 pub struct HostMonitor {
+    processes: processes::Processes,
     last_cpu: Option<(u64, u64)>,
     cpu_samples: VecDeque<(Instant, u8)>,
     last_sample: Option<Instant>,
@@ -41,6 +43,7 @@ pub struct HostMonitor {
 impl HostMonitor {
     pub fn new() -> Self {
         Self {
+            processes: processes::Processes::default(),
             last_cpu: None,
             cpu_samples: VecDeque::new(),
             last_sample: None,
@@ -71,13 +74,19 @@ impl HostMonitor {
             .is_none_or(|last| now.duration_since(last).as_secs() >= 1)
         {
             let (total, idle) = cpu_ticks();
+            let own = self.processes.sample(profile.requires_gpu);
             if let Some((old_total, old_idle)) = self.last_cpu
                 && total > old_total
             {
                 let elapsed = total - old_total;
                 let idle_elapsed = idle.saturating_sub(old_idle).min(elapsed);
-                let percent = u8::try_from((elapsed - idle_elapsed).saturating_mul(100) / elapsed)
-                    .unwrap_or(100);
+                let percent = u8::try_from(
+                    (elapsed - idle_elapsed)
+                        .saturating_sub(own)
+                        .saturating_mul(100)
+                        / elapsed,
+                )
+                .unwrap_or(100);
                 self.cpu_samples.push_back((now, percent));
             }
             self.last_cpu = Some((total, idle));
@@ -115,7 +124,7 @@ impl HostMonitor {
         });
         let free_memory = free_system_memory_mb().await;
         let gpu = if gpu_check != GpuCheck::Disabled && profile.requires_gpu {
-            gpu_snapshot(&profile.resource_group, free_memory).await
+            gpu_snapshot(&profile.resource_group, free_memory, &self.processes).await
         } else {
             None
         };
@@ -132,6 +141,26 @@ impl HostMonitor {
             gpu_check,
         )
     }
+}
+
+// Once admitted, startup and request dispatch must not fail because the
+// engine has allocated the resources that the cold-start check required.
+pub async fn activity_gate(config: &Config, control: &Control) -> Gate {
+    if control.stop_now {
+        return blocked("stop_now");
+    }
+    if control.paused {
+        return blocked("paused");
+    }
+    if config.scheduling_checks
+        && !control.force
+        && !control.while_active
+        && config.idle_policy == IdlePolicy::User
+        && user_is_idle(config.user_idle_minutes).await != Some(true)
+    {
+        return blocked("user_active");
+    }
+    ready_gate()
 }
 
 fn blocked(reason: &str) -> Gate {
@@ -198,9 +227,11 @@ fn ready_gate() -> Gate {
 async fn gpu_snapshot(
     resource_group: &str,
     available_system_memory_mb: Option<u64>,
+    processes: &processes::Processes,
 ) -> Option<(f32, u64)> {
     #[cfg(target_os = "macos")]
     {
+        let _ = processes;
         macos::gpu_snapshot(resource_group, available_system_memory_mb).await
     }
 
@@ -218,16 +249,18 @@ async fn gpu_snapshot(
                 "--format=csv,noheader,nounits".to_owned(),
             ])
             .output();
-        let output = timeout(std::time::Duration::from_secs(2), command)
-            .await
-            .ok()?
-            .ok()?;
+        let (output, own) = tokio::join!(
+            timeout(std::time::Duration::from_secs(2), command),
+            processes.gpu_percent(index)
+        );
+        let output = output.ok()?.ok()?;
         if !output.status.success() {
             return None;
         }
         let line = std::str::from_utf8(&output.stdout).ok()?.lines().next()?;
         let mut fields = line.split(',').map(str::trim);
-        Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        let total = fields.next()?.parse::<f32>().ok()?;
+        Some(((total - own).max(0.), fields.next()?.parse().ok()?))
     }
 }
 
@@ -283,7 +316,7 @@ fn cpu_ticks() -> (u64, u64) {
     if values.len() < 4 {
         return (0, 0);
     }
-    let total = values.iter().sum();
+    let total = values.iter().take(8).sum();
     (
         total,
         values[3].saturating_add(values.get(4).copied().unwrap_or(0)),
