@@ -11,7 +11,7 @@ dependencies = ["httpx>=0.27,<1"]
 openai = ["openai>=1.68,<2"]
 pydantic-ai = [
   "openai>=1.68,<2",
-  "opentelemetry-api>=1.28,<1.44",
+  "opentelemetry-api>=1.28,<1.46",
   "pydantic-ai-slim[openai]>=1,<2",
 ]
 temporal = ["temporalio>=1.12,<2"]
