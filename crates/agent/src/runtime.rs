@@ -62,7 +62,7 @@ pub async fn run_agent(
     loop {
         let control = paths.load_control().unwrap_or(Control {
             paused: true,
-            stop_now: false,
+            ..Control::default()
         });
         if control.stop_now {
             let _ = paths.save_status(&AgentStatus::stopped(Some(agent_id.clone())));
@@ -289,7 +289,7 @@ impl Session<'_> {
     async fn tick(&mut self) {
         let control = self.paths.load_control().unwrap_or(Control {
             paused: true,
-            stop_now: false,
+            ..Control::default()
         });
         let profile = self
             .active

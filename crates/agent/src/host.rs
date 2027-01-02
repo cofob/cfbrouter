@@ -87,12 +87,12 @@ impl HostMonitor {
             self.cpu_samples.pop_front();
         }
 
-        let user_idle = if config.idle_policy == IdlePolicy::Dedicated {
+        let user_idle = if control.while_active || config.idle_policy == IdlePolicy::Dedicated {
             Some(true)
         } else {
             user_is_idle(config.user_idle_minutes).await
         };
-        if config.idle_policy == IdlePolicy::User && user_idle != Some(true) {
+        if user_idle != Some(true) {
             return blocked("user_active");
         }
 
@@ -150,7 +150,10 @@ fn evaluate_snapshot(
     if control.paused {
         return blocked("paused");
     }
-    if config.idle_policy == IdlePolicy::User && snapshot.user_idle != Some(true) {
+    if !control.while_active
+        && config.idle_policy == IdlePolicy::User
+        && snapshot.user_idle != Some(true)
+    {
         return blocked("user_active");
     }
     if snapshot
@@ -530,6 +533,29 @@ mod tests {
             snapshot(Some(true), Some(1), Some(4096), None),
             GpuCheck::Disabled
         ));
+    }
+
+    #[test]
+    fn while_active_only_skips_user_idle() {
+        let (config, profile, mut control) = setup();
+        control.while_active = true;
+        let gate = |control: &Control, cpu, memory, gpu| {
+            evaluate_snapshot(
+                &config,
+                &profile,
+                control,
+                snapshot(Some(false), Some(cpu), Some(memory), Some((gpu, 8192))),
+                GpuCheck::ColdStart,
+            )
+        };
+        assert!(gate(&control, 1, 4096, 1.0).ready);
+        assert_eq!(gate(&control, 99, 4096, 1.0).reason, "host_load");
+        assert_eq!(gate(&control, 1, 0, 1.0).reason, "host_load");
+        assert!(!gate(&control, 1, 4096, 99.0).ready);
+        control.paused = true;
+        assert_eq!(gate(&control, 1, 4096, 1.0).reason, "paused");
+        control.stop_now = true;
+        assert_eq!(gate(&control, 1, 4096, 1.0).reason, "stop_now");
     }
 
     #[test]

@@ -58,7 +58,11 @@ enum Commands {
         save: bool,
     },
     Pause,
-    Resume,
+    Resume {
+        /// Accept jobs during user activity while keeping resource limits.
+        #[arg(long)]
+        while_active: bool,
+    },
     StopNow,
     Logout,
     /// List local Ollama and LM Studio engines without starting them.
@@ -176,10 +180,14 @@ async fn run(cli: Cli) -> Result<()> {
                 let mut status = status;
                 status.paused = control.paused;
                 status.stopping = control.stop_now;
-                println!("{}", serde_json::to_string(&status)?);
+                let mut value = serde_json::to_value(status)?;
+                value["idle_policy"] = serde_json::to_value(config.idle_policy)?;
+                value["while_active"] = control.while_active.into();
+                println!("{value}");
             } else {
                 println!("running: {}", status.running);
                 println!("paused: {}", control.paused);
+                println!("while active: {}", control.while_active);
                 println!("reason: {}", status.reason);
                 if let Some(profile) = status.active_profile {
                     println!("profile: {profile}");
@@ -194,21 +202,24 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Settings { .. } | Commands::Discover { .. } => {
             unreachable!("handled before loading daemon config")
         }
-        Commands::Pause => {
-            let mut control = paths.load_control().unwrap_or_default();
-            control.paused = true;
-            control.stop_now = false;
-            paths.save_control(&control)
-        }
-        Commands::Resume => paths.save_control(&Control::default()),
+        Commands::Pause => paths.save_control(&Control {
+            paused: true,
+            ..Control::default()
+        }),
+        Commands::Resume { while_active } => paths.save_control(&Control {
+            while_active,
+            ..Control::default()
+        }),
         Commands::StopNow => paths.save_control(&Control {
             paused: true,
             stop_now: true,
+            while_active: false,
         }),
         Commands::Logout => {
             paths.save_control(&Control {
                 paused: true,
                 stop_now: true,
+                while_active: false,
             })?;
             paths.remove_binding()
         }

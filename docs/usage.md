@@ -136,6 +136,8 @@ The subscriber signals Temporal with only the completed job ID. If the subscribe
 
 ## Troubleshoot a waiting job
 
+Select **Accept jobs while active** in the desktop app to start accepting work while you use the PC. CPU, GPU and memory limits still apply. Select **Return to idle-only mode** to restore the usual idle delay. Pause, Stop now and a normal Resume also clear the override. The CLI equivalents are `cfbrouter-agent resume --while-active` and `cfbrouter-agent resume`. The Dedicated policy already allows work during user activity, so it hides this button.
+
 Check the PC status in the desktop app and the job deadline in the admin console. By default, the agent needs 15 minutes of inactivity and low load. A paused PC cannot accept jobs. If the host is available, check the exact model name, operation, and free GPU memory.
 
 [Python API](api.md) · [Server deployment](deployment.md) · [OpenAPI](../api/openapi.yaml)

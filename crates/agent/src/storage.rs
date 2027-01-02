@@ -19,6 +19,8 @@ pub struct Binding {
 pub struct Control {
     pub paused: bool,
     pub stop_now: bool,
+    #[serde(default)]
+    pub while_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

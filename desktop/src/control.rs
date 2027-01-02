@@ -26,6 +26,7 @@ pub enum Update {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Status {
     pub paused: bool,
+    pub while_active: Option<bool>,
     pub label: String,
     pub warm: Vec<String>,
     pub agent_id: String,
@@ -143,7 +144,9 @@ fn handle(
             let _ = tx.send(Update::Quit);
             return Ok(true);
         }
-        Action::Pause | Action::Resume | Action::Stop => run_control(&action, child, tx)?,
+        Action::Pause | Action::Resume | Action::AcceptWhileActive | Action::Stop => {
+            run_control(&action, child, tx)?;
+        }
     }
     Ok(false)
 }
@@ -153,14 +156,16 @@ fn run_control(
     child: &mut Option<Child>,
     tx: &Sender<Update>,
 ) -> std::io::Result<()> {
-    let arg = match action {
-        Action::Pause => "pause",
-        Action::Stop => "stop-now",
-        _ => "resume",
+    let args: &[&str] = match action {
+        Action::Pause => &["pause"],
+        Action::Stop => &["stop-now"],
+        Action::AcceptWhileActive => &["resume", "--while-active"],
+        Action::Resume => &["resume"],
+        _ => unreachable!(),
     };
-    match invoke(&[arg], None) {
+    match invoke(args, None) {
         Ok(output) if output.status.success() => {
-            if matches!(action, Action::Resume) {
+            if matches!(action, Action::Resume | Action::AcceptWhileActive) {
                 start_daemon(child)?;
             }
         }
@@ -308,6 +313,9 @@ fn status() -> Status {
     };
     Status {
         paused: value["paused"] == true,
+        while_active: value["while_active"]
+            .as_bool()
+            .filter(|_| value["idle_policy"] == "user"),
         label: status_label(&value),
         warm: serde_json::from_value(value["warm_profiles"].clone()).unwrap_or_default(),
         agent_id: value["agent_id"].as_str().unwrap_or_default().to_owned(),

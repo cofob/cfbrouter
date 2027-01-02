@@ -54,7 +54,7 @@ impl Session<'_> {
         }
         let control = self.paths.load_control().unwrap_or(Control {
             paused: true,
-            stop_now: false,
+            ..Control::default()
         });
         let gpu_check = if self.engines.contains_key(&profile) {
             GpuCheck::WarmProfile
@@ -127,7 +127,7 @@ impl Session<'_> {
         }
         let control = self.paths.load_control().unwrap_or(Control {
             paused: true,
-            stop_now: false,
+            ..Control::default()
         });
         let profile_config = self
             .config
@@ -262,7 +262,7 @@ impl Session<'_> {
         };
         let control = self.paths.load_control().unwrap_or(Control {
             paused: true,
-            stop_now: false,
+            ..Control::default()
         });
         let Some(profile) = self.config.profiles.iter().find(|p| p.id == profile_id) else {
             engine.stop().await;

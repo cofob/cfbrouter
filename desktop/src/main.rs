@@ -36,6 +36,7 @@ enum Action {
     Settings,
     Pause,
     Resume,
+    AcceptWhileActive,
     Stop,
     Autostart,
     Login(String, Option<String>),
@@ -180,7 +181,7 @@ impl Dashboard {
         } else if self.pending {
             (410, 580)
         } else if self.status.bound() {
-            (370, 255)
+            (370, 300)
         } else if cfg!(windows) {
             (410, 490)
         } else {
@@ -326,14 +327,28 @@ impl Dashboard {
         } else {
             self.button("pause", "Pause", Action::Pause)
         };
-        panel
+        let mut panel = panel
             .child(motion::enter(div().text_sm().child(models.clone()), models))
             .child(
                 div().flex().gap_2().child(toggle).child(
                     self.button("stop", "Stop now", Action::Stop)
                         .disabled(!state.running),
                 ),
-            )
+            );
+        if let Some(enabled) = state.while_active {
+            let button = if enabled {
+                self.button("idle-only", "Return to idle-only mode", Action::Resume)
+                    .variant(ButtonVariant::Primary)
+            } else {
+                self.button(
+                    "while-active",
+                    "Accept jobs while active",
+                    Action::AcceptWhileActive,
+                )
+            };
+            panel = panel.child(button.disabled(state.stopping && state.running));
+        }
+        panel
     }
 
     fn setup(&self, cx: &mut Context<Self>) -> Div {
