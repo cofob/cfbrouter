@@ -136,6 +136,10 @@ The subscriber signals Temporal with only the completed job ID. If the subscribe
 
 ## Troubleshoot a waiting job
 
+Select **Force now · Skip all checks** or run `cfbrouter-agent resume --force` to accept jobs immediately on a connected PC. This skips idle detection, CPU sampling, GPU load, RAM and VRAM checks. A model can run out of memory. The server still needs a matching job and the model may need time to load. Select **Force active · Restore checks** or run `cfbrouter-agent resume` to restore your policy. Pause and Stop now also clear force mode.
+
+To skip checks across restarts, clear **Check idle, CPU, GPU, RAM and VRAM before jobs** under **Settings → Resources**, or set `scheduling_checks = false` in agent.toml and restart the agent. For one process use `cfbrouter-agent run --no-scheduling-checks`. Pause and Stop now still work.
+
 Select **Accept jobs while active** in the desktop app to start accepting work while you use the PC. CPU, GPU and memory limits still apply. Select **Return to idle-only mode** to restore the usual idle delay. Pause, Stop now and a normal Resume also clear the override. The CLI equivalents are `cfbrouter-agent resume --while-active` and `cfbrouter-agent resume`. The Dedicated policy already allows work during user activity, so it hides this button.
 
 Check the PC status in the desktop app and the job deadline in the admin console. By default, the agent needs 15 minutes of inactivity and low load. A paused PC cannot accept jobs. If the host is available, check the exact model name, operation, and free GPU memory.

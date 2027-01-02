@@ -9,6 +9,7 @@ use url::Url;
 pub struct Config {
     pub server_url: Option<String>,
     pub idle_policy: IdlePolicy,
+    pub scheduling_checks: bool,
     pub name: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub user_idle_minutes: u64,
@@ -24,6 +25,7 @@ impl Default for Config {
         Self {
             server_url: None,
             idle_policy: IdlePolicy::User,
+            scheduling_checks: true,
             name: None,
             state_dir: None,
             user_idle_minutes: 15,

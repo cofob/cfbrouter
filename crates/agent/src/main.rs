@@ -41,6 +41,9 @@ enum Commands {
     Run {
         #[arg(long)]
         headless: bool,
+        /// Skip idle and resource checks for this process.
+        #[arg(long)]
+        no_scheduling_checks: bool,
         #[arg(long)]
         non_interactive: bool,
     },
@@ -62,6 +65,9 @@ enum Commands {
         /// Accept jobs during user activity while keeping resource limits.
         #[arg(long)]
         while_active: bool,
+        /// Accept jobs immediately, ignoring idle, CPU, GPU, RAM and VRAM limits.
+        #[arg(long, conflicts_with = "while_active")]
+        force: bool,
     },
     StopNow,
     Logout,
@@ -132,6 +138,39 @@ fn settings(path: Option<PathBuf>, check: bool, save: bool) -> Result<()> {
     }
 }
 
+fn print_status(paths: &Paths, config: &Config, json: bool) -> Result<()> {
+    let binding = paths.load_binding()?;
+    let status = paths.read_status(binding.map(|value| value.agent_id))?;
+    let control = paths.load_control().unwrap_or_default();
+    let checks = status.scheduling_checks.unwrap_or(config.scheduling_checks);
+    if json {
+        let mut status = status;
+        status.paused = control.paused;
+        status.stopping = control.stop_now;
+        let mut value = serde_json::to_value(status)?;
+        value["idle_policy"] = serde_json::to_value(config.idle_policy)?;
+        value["while_active"] = control.while_active.into();
+        value["force"] = control.force.into();
+        value["scheduling_checks"] = checks.into();
+        println!("{value}");
+    } else {
+        println!("running: {}", status.running);
+        println!("paused: {}", control.paused);
+        println!("while active: {}", control.while_active);
+        println!("force: {}", control.force);
+        println!("scheduling checks: {checks}");
+        println!("reason: {}", status.reason);
+        if let Some(profile) = status.active_profile {
+            println!("profile: {profile}");
+        }
+        if let Some(attempt) = status.active_attempt {
+            println!("attempt: {attempt}");
+        }
+        println!("warm profiles: {}", status.warm_profiles.join(", "));
+    }
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<()> {
     let config = Config::load(cli.config.as_ref())?;
     config.validate()?;
@@ -155,8 +194,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Commands::Run {
             headless: _,
+            no_scheduling_checks,
             non_interactive: _,
         } => {
+            let mut config = config;
+            if no_scheduling_checks {
+                config.scheduling_checks = false;
+            }
             let binding = paths
                 .load_binding()?
                 .context("no saved agent binding; run `cfbrouter-agent login` first")?;
@@ -172,33 +216,7 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
-        Commands::Status { json } => {
-            let binding = paths.load_binding()?;
-            let status = paths.read_status(binding.map(|value| value.agent_id))?;
-            let control = paths.load_control().unwrap_or_default();
-            if json {
-                let mut status = status;
-                status.paused = control.paused;
-                status.stopping = control.stop_now;
-                let mut value = serde_json::to_value(status)?;
-                value["idle_policy"] = serde_json::to_value(config.idle_policy)?;
-                value["while_active"] = control.while_active.into();
-                println!("{value}");
-            } else {
-                println!("running: {}", status.running);
-                println!("paused: {}", control.paused);
-                println!("while active: {}", control.while_active);
-                println!("reason: {}", status.reason);
-                if let Some(profile) = status.active_profile {
-                    println!("profile: {profile}");
-                }
-                if let Some(attempt) = status.active_attempt {
-                    println!("attempt: {attempt}");
-                }
-                println!("warm profiles: {}", status.warm_profiles.join(", "));
-            }
-            Ok(())
-        }
+        Commands::Status { json } => print_status(&paths, &config, json),
         Commands::Settings { .. } | Commands::Discover { .. } => {
             unreachable!("handled before loading daemon config")
         }
@@ -206,20 +224,24 @@ async fn run(cli: Cli) -> Result<()> {
             paused: true,
             ..Control::default()
         }),
-        Commands::Resume { while_active } => paths.save_control(&Control {
+        Commands::Resume {
             while_active,
+            force,
+        } => paths.save_control(&Control {
+            while_active,
+            force,
             ..Control::default()
         }),
         Commands::StopNow => paths.save_control(&Control {
             paused: true,
             stop_now: true,
-            while_active: false,
+            ..Control::default()
         }),
         Commands::Logout => {
             paths.save_control(&Control {
                 paused: true,
                 stop_now: true,
-                while_active: false,
+                ..Control::default()
             })?;
             paths.remove_binding()
         }

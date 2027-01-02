@@ -61,6 +61,10 @@ impl HostMonitor {
             return blocked("paused");
         }
 
+        if control.force || !config.scheduling_checks {
+            return ready_gate();
+        }
+
         let now = Instant::now();
         if self
             .last_sample
@@ -181,6 +185,10 @@ fn evaluate_snapshot(
     if profile.requires_gpu && !gpu_ready {
         return blocked("host_load");
     }
+    ready_gate()
+}
+
+fn ready_gate() -> Gate {
     Gate {
         ready: true,
         reason: "idle".to_owned(),
@@ -533,6 +541,39 @@ mod tests {
             snapshot(Some(true), Some(1), Some(4096), None),
             GpuCheck::Disabled
         ));
+    }
+
+    #[tokio::test]
+    async fn force_and_disabled_checks_skip_all_sensors_but_respect_stop() {
+        let (mut config, mut profile, mut control) = setup();
+        profile.min_vram_mb = u64::MAX;
+        config.min_system_memory_mb = u64::MAX;
+        for force in [true, false] {
+            config.scheduling_checks = force;
+            control.force = force;
+            control.paused = false;
+            control.stop_now = false;
+            let mut monitor = super::HostMonitor::new();
+            let check = GpuCheck::ColdStart;
+            assert!(monitor.gate(&config, &profile, &control, check).await.ready);
+            assert!(monitor.last_sample.is_none());
+            control.paused = true;
+            assert_eq!(
+                monitor
+                    .gate(&config, &profile, &control, check)
+                    .await
+                    .reason,
+                "paused"
+            );
+            control.stop_now = true;
+            assert_eq!(
+                monitor
+                    .gate(&config, &profile, &control, check)
+                    .await
+                    .reason,
+                "stop_now"
+            );
+        }
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub enum Update {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Status {
     pub paused: bool,
+    pub force: Option<bool>,
+    pub scheduling_checks: Option<bool>,
     pub while_active: Option<bool>,
     pub label: String,
     pub warm: Vec<String>,
@@ -144,7 +146,11 @@ fn handle(
             let _ = tx.send(Update::Quit);
             return Ok(true);
         }
-        Action::Pause | Action::Resume | Action::AcceptWhileActive | Action::Stop => {
+        Action::Pause
+        | Action::Resume
+        | Action::AcceptWhileActive
+        | Action::Force
+        | Action::Stop => {
             run_control(&action, child, tx)?;
         }
     }
@@ -159,13 +165,17 @@ fn run_control(
     let args: &[&str] = match action {
         Action::Pause => &["pause"],
         Action::Stop => &["stop-now"],
+        Action::Force => &["resume", "--force"],
         Action::AcceptWhileActive => &["resume", "--while-active"],
         Action::Resume => &["resume"],
         _ => unreachable!(),
     };
     match invoke(args, None) {
         Ok(output) if output.status.success() => {
-            if matches!(action, Action::Resume | Action::AcceptWhileActive) {
+            if matches!(
+                action,
+                Action::Resume | Action::AcceptWhileActive | Action::Force
+            ) {
                 start_daemon(child)?;
             }
         }
@@ -313,6 +323,8 @@ fn status() -> Status {
     };
     Status {
         paused: value["paused"] == true,
+        force: value["force"].as_bool(),
+        scheduling_checks: value["scheduling_checks"].as_bool(),
         while_active: value["while_active"]
             .as_bool()
             .filter(|_| value["idle_policy"] == "user"),

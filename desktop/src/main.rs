@@ -37,6 +37,7 @@ enum Action {
     Pause,
     Resume,
     AcceptWhileActive,
+    Force,
     Stop,
     Autostart,
     Login(String, Option<String>),
@@ -181,7 +182,7 @@ impl Dashboard {
         } else if self.pending {
             (410, 580)
         } else if self.status.bound() {
-            (370, 300)
+            (380, 350)
         } else if cfg!(windows) {
             (410, 490)
         } else {
@@ -261,7 +262,7 @@ impl Dashboard {
     fn button(&self, id: &'static str, text: &'static str, action: Action) -> Button {
         let commands = self.commands.clone();
         let variant = match action {
-            Action::Stop | Action::Logout => ButtonVariant::Danger,
+            Action::Force | Action::Stop | Action::Logout => ButtonVariant::Danger,
             Action::Resume => ButtonVariant::Primary,
             Action::Quit => ButtonVariant::Ghost,
             _ => ButtonVariant::Secondary,
@@ -335,6 +336,30 @@ impl Dashboard {
                         .disabled(!state.running),
                 ),
             );
+        if state.scheduling_checks == Some(false) {
+            return panel.child(
+                div()
+                    .text_sm()
+                    .child("Scheduling checks off · Settings → Resources"),
+            );
+        }
+        let stopping = state.stopping && state.running;
+        if state.force == Some(true) {
+            return panel.child(
+                self.button(
+                    "restore-checks",
+                    "Force active · Restore checks",
+                    Action::Resume,
+                )
+                .disabled(stopping),
+            );
+        }
+        if state.force == Some(false) {
+            panel = panel.child(
+                self.button("force", "Force now · Skip all checks", Action::Force)
+                    .disabled(stopping),
+            );
+        }
         if let Some(enabled) = state.while_active {
             let button = if enabled {
                 self.button("idle-only", "Return to idle-only mode", Action::Resume)
@@ -346,7 +371,7 @@ impl Dashboard {
                     Action::AcceptWhileActive,
                 )
             };
-            panel = panel.child(button.disabled(state.stopping && state.running));
+            panel = panel.child(button.disabled(stopping));
         }
         panel
     }

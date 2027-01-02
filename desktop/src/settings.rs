@@ -17,6 +17,11 @@ const GLOBAL_FIELDS: &[FieldSpec] = &[
     FieldSpec::new("idle_policy", "Idle policy", "user"),
     FieldSpec::new("name", "Agent name", ""),
     FieldSpec::new("state_dir", "State directory", ""),
+    FieldSpec::new(
+        "scheduling_checks",
+        "Check idle, CPU, GPU, RAM and VRAM before jobs",
+        "true",
+    ),
     FieldSpec::new("user_idle_minutes", "User idle minutes", "15"),
     FieldSpec::new("cpu_limit_percent", "CPU limit percent", "20"),
     FieldSpec::new("gpu_limit_percent", "GPU limit percent", "10"),
@@ -136,7 +141,7 @@ impl Input {
         }
         if matches!(
             self.spec.key,
-            "streaming" | "requires_gpu" | "inherit_output"
+            "streaming" | "requires_gpu" | "inherit_output" | "scheduling_checks"
         ) {
             let state = self.state.clone();
             let id = format!("{}-{:?}", self.spec.key, self.state.entity_id());
@@ -218,6 +223,7 @@ impl Settings {
         Ok(json!({
             "server_url": optional_field(&self.fields, "server_url", cx),
             "idle_policy": idle_policy,
+            "scheduling_checks": parse_field::<bool>(&self.fields, "scheduling_checks", cx)?,
             "name": optional_field(&self.fields, "name", cx),
             "state_dir": optional_field(&self.fields, "state_dir", cx),
             "user_idle_minutes": parse_field::<u64>(&self.fields, "user_idle_minutes", cx)?,
@@ -544,7 +550,7 @@ mod tests {
 
     #[test]
     fn form_covers_every_config_field() {
-        assert_eq!(GLOBAL_FIELDS.len(), 9);
+        assert_eq!(GLOBAL_FIELDS.len(), 10);
         assert_eq!(PROFILE_FIELDS.len(), 23);
         assert_eq!(PROFILE_FIELDS[1].key, "provider");
         assert_eq!(PROFILE_FIELDS[1].default, "custom");

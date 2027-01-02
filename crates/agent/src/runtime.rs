@@ -287,6 +287,7 @@ impl Session<'_> {
     }
 
     async fn tick(&mut self) {
+        let was_ready = self.gate.ready;
         let control = self.paths.load_control().unwrap_or(Control {
             paused: true,
             ..Control::default()
@@ -332,9 +333,13 @@ impl Session<'_> {
         } else {
             self.check_deadlines().await;
         }
+        if was_ready != self.gate.ready && !self.stop_requested {
+            self.heartbeat();
+        }
         self.unload_idle(&control).await;
         let status = AgentStatus {
             running: !self.stop_requested,
+            scheduling_checks: Some(self.config.scheduling_checks),
             paused: control.paused,
             stopping: self.stop_requested,
             agent_id: Some(self.agent_id.to_owned()),

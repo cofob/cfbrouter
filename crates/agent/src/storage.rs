@@ -16,17 +16,22 @@ pub struct Binding {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Control {
     pub paused: bool,
     pub stop_now: bool,
     #[serde(default)]
     pub while_active: bool,
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct AgentStatus {
     pub running: bool,
+    #[serde(default)]
+    pub scheduling_checks: Option<bool>,
     pub paused: bool,
     pub stopping: bool,
     pub agent_id: Option<String>,
@@ -42,6 +47,7 @@ impl AgentStatus {
     pub fn stopped(agent_id: Option<String>) -> Self {
         Self {
             running: false,
+            scheduling_checks: None,
             paused: false,
             stopping: false,
             agent_id,
