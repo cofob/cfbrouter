@@ -39,7 +39,7 @@ struct Peer {
 struct Slot {
     group: String,
     profile: String,
-    events: mpsc::Sender<Event>,
+    events: Option<mpsc::Sender<Event>>,
     cancelled: Option<Instant>,
 }
 
@@ -151,7 +151,7 @@ impl Hub {
             Slot {
                 group: profile.resource_group,
                 profile: profile.id.clone(),
-                events: tx,
+                events: Some(tx),
                 cancelled: None,
             },
         );
@@ -219,6 +219,9 @@ impl Drop for Reservation {
         let Some(slot) = p.slots.get_mut(&self.id) else {
             return;
         };
+        if slot.cancelled.is_some() {
+            return;
+        }
         if self.started {
             let _ = self.commands.try_send(Command::Cancel {
                 id: self.id.clone(),
@@ -264,7 +267,7 @@ fn dispatch(p: &mut Peer, event: Event) -> bool {
         | Event::Reject { id, .. }
         | Event::Interrupted { id, .. } => id,
     };
-    let Some(slot) = p.slots.get(id) else {
+    let Some(slot) = p.slots.get_mut(id) else {
         return true;
     };
     if slot.cancelled.is_some() {
@@ -276,8 +279,24 @@ fn dispatch(p: &mut Peer, event: Event) -> bool {
         }
         return true;
     }
-    // Never block cancellation or heartbeat processing behind a stalled stream.
-    slot.events.try_send(event).is_ok()
+    // A stalled stream must not disconnect unrelated requests on this socket.
+    let id = id.clone();
+    let terminal = matches!(
+        event,
+        Event::Done { .. } | Event::Reject { .. } | Event::Interrupted { .. }
+    );
+    if let Some(tx) = &slot.events
+        && tx.try_send(event).is_err()
+    {
+        if terminal {
+            p.slots.remove(&id);
+        } else {
+            slot.events = None;
+            slot.cancelled = Some(Instant::now());
+            let _ = p.commands.try_send(Command::Cancel { id });
+        }
+    }
+    true
 }
 
 async fn session(app: App, mut socket: WebSocket, id: String, token: String) {

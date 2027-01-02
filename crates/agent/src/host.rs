@@ -609,6 +609,28 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn high_load_blocks_new_offers_but_not_admitted_work() {
+        let (mut config, profile, mut control) = setup();
+        config.idle_policy = IdlePolicy::Dedicated;
+        let loaded = snapshot(Some(true), Some(99), Some(0), Some((100., 0)));
+        assert_eq!(
+            evaluate_snapshot(&config, &profile, &control, loaded, GpuCheck::WarmProfile).reason,
+            "host_load"
+        );
+        assert!(super::activity_gate(&config, &control).await.ready);
+        control.paused = true;
+        assert_eq!(
+            super::activity_gate(&config, &control).await.reason,
+            "paused"
+        );
+        control.stop_now = true;
+        assert_eq!(
+            super::activity_gate(&config, &control).await.reason,
+            "stop_now"
+        );
+    }
+
     #[test]
     fn while_active_only_skips_user_idle() {
         let (config, profile, mut control) = setup();

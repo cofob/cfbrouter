@@ -160,3 +160,36 @@ fn legacy_hello_is_serial() {
         }
     ));
 }
+
+#[test]
+fn stalled_consumer_only_cancels_its_own_request() {
+    let hub = Hub::default();
+    let mut commands = register(&hub, "pc", None);
+    hub.0.lock().unwrap().get_mut("pc").unwrap().max_parallelism = 2;
+    let reserve = || {
+        hub.reserve("test", "chat.completions", true, None, false)
+            .unwrap()
+    };
+    let stalled = reserve();
+    let mut other = reserve();
+    let mut peers = hub.0.lock().unwrap();
+    let pc = peers.get_mut("pc").unwrap();
+    for _ in 0..=128 {
+        assert!(dispatch(
+            pc,
+            Event::Chunk {
+                id: stalled.id.clone(),
+                data: String::new()
+            }
+        ));
+    }
+    assert!(matches!(commands.try_recv(),Ok(Command::Cancel{id}) if id==stalled.id));
+    assert!(dispatch(
+        pc,
+        Event::Done {
+            id: other.id.clone()
+        }
+    ));
+    assert!(matches!(other.events.try_recv(),Ok(Event::Done{id}) if id==other.id));
+    drop(peers);
+}
